@@ -1,6 +1,7 @@
 GCSA AI Lab — Windows UI 预览版 3.0.0
 
 运行方法：双击同目录的 AiLab-UI.exe。
+在语言模型试用草稿的“高级设置”里，“前缀缓存”下拉框位于“系统提示词”上方，默认关闭。开启后，在同一任务中保留系统提示词和输入开头，只修改末尾的问题，再次运行即可在“运行结果 → 推理性能”查看“前缀缓存命中”的 token 数。关闭会清除该任务已有的缓存。正常退出、主进程崩溃或在任务管理器中结束主进程时，Windows 会一并回收试用推理进程及其内存和显存。
 在工作台点击“语言模型”“图片生成”“视频生成”或“音频试用”，程序会自动下载缺少的运行库。任务旁会显示进度或“已就绪”，下载过程中可以取消，失败后可在原处重试。“设备与环境”可查看组件状态。
 对话和看图问答使用基础运行库，图片和视频生成共用图片与视频运行库，audio.cpp 配音和音乐生成使用音频运行库。在试用草稿选择 CUDA 设备后会自动准备对应加速库。如果列表里还没有 CUDA，可在任务旁点击“准备 NVIDIA CUDA 加速库”，完成后再选择设备。
 在“设备与环境”可查看实际运行库目录。可通过“选择本机已有运行库”指定可信的 AiLab 程序目录或 runtime 文件夹，重新打开程序后生效。检测、执行和后续下载共用该目录。自动选择会查找 AILAB_RUNTIME_DIR 指定的已有运行库、随程序附带的运行库，再使用 %APPDATA%\GCSA-AiLab-UI-Preview\runtime。
@@ -34,4 +35,4 @@ MiniMax-H3-Image 用于文生图，默认采用 6 步 Euler 采样和引导强�
 3. 输出位于上一级 release\GCSA-AiLab-Windows-UI。
 4. 如需更改输出目录，先设置 AILAB_WINDOWS_OUTPUT_DIR 环境变量。
 
-下载页面：https://github.com/gcsagroup/AiLab/releases/tag/windows-ui-preview-20261127-lite
+下载页面：https://github.com/gcsagroup/AiLab/releases/tag/windows-ui-preview-20261202-lite

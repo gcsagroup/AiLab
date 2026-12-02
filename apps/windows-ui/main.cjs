@@ -18,6 +18,10 @@ app.on('second-instance', () => {
 });
 const failures = [];
 app.whenReady().then(async () => {
+  // Bind before initializing any engine or starting a hardware probe.
+  const jobStatus = require('./windows-process-job.node');
+  if (jobStatus !== 0) throw new Error('无法启用 Windows 子进程退出保护（' +
+    (typeof jobStatus === 'number' ? 'Win32 ' + jobStatus : 'Node-API 初始化失败') + '）。');
   const { runtimeDirectory } = require('./hf/runtime-directory.cjs');
   const directory = await runtimeDirectory(app.getPath('userData'), join(__dirname, 'runtime'), process.env.AILAB_RUNTIME_DIR);
   // The workers resolve their paths at module load. Probing, installation and inference share this root.
@@ -46,10 +50,28 @@ app.whenReady().then(async () => {
     }
     return { ...await runtimeInstaller.status(), ...directory.info() };
   });
+  const exportDirectories = new Map();
+  ipcMain.handle('ailab:asset-path', async (event, kind) => {
+    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== 'ailab://ui/' ||
+        !['material','work-export'].includes(kind)) throw Error('无效的文件选择请求。');
+    const result = await dialog.showOpenDialog(window, kind === 'material'
+      ? { title:'选择输入素材', properties:['openFile'], filters:[{name:'图片或音频素材',extensions:['png','wav']}] }
+      : { title:'选择作品导出目录', properties:['openDirectory','createDirectory'] });
+    if (result.canceled) return null;
+    const path = result.filePaths[0];
+    if (kind === 'material') return {path};
+    const grant_id = require('node:crypto').randomUUID();
+    exportDirectories.set(grant_id,path);
+    if (exportDirectories.size > 128) exportDirectories.delete(exportDirectories.keys().next().value);
+    return {path,grant_id};
+  });
   ipcMain.handle('ailab:official-models', async (event, action, request) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== 'ailab://ui/' || action !== 'workbench') throw new Error('无效的工作台请求。');
     try {
       if (!request || !['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method) || typeof request.path !== 'string' || !request.path.startsWith('/') || JSON.stringify(request).length > 256000) throw new Error('工作台请求格式无效。');
+      if (request.method === 'POST' && new URL(request.path,'https://local.invalid').pathname === '/exports/prepare' &&
+          (!request.body?.target_dir || exportDirectories.get(request.body.grant_id) !== request.body.target_dir))
+        throw Error('请使用目录选择窗口指定导出位置。');
       if (request.method === 'POST' && request.path === '/environment/export') {
         const data = await models.trials.environment.export(request.body?.id, async name => {
           // The isolated UI smoke run supplies a destination in its own temporary profile.
@@ -96,7 +118,11 @@ app.whenReady().then(async () => {
   window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('ailab://ui/')) event.preventDefault(); });
   window.webContents.on('page-title-updated', event => event.preventDefault());
   window.webContents.on('console-message', (_event, details) => { if (details.level === 'error') failures.push(details.message); });
-  window.webContents.on('render-process-gone', (_event, detail) => failures.push(`Renderer: ${detail.reason}`));
+  window.webContents.on('render-process-gone', (_event, detail) => {
+    failures.push(`Renderer: ${detail.reason}`);
+    // The sole workbench can no longer stop a running or resident model.
+    if (!closing && detail.reason !== 'clean-exit') app.quit();
+  });
   window.once('ready-to-show', () => { if (!smokePath) window.show(); });
   await window.loadURL('ailab://ui/');
   if (!smokePath) { window.show(); window.focus(); }
@@ -120,6 +146,7 @@ app.whenReady().then(async () => {
 }).catch(error => {
   console.error(error);
   if (smokePath) fs.writeFileSync(smokePath, JSON.stringify({ error: String(error), failures }, null, 2));
+  else dialog.showErrorBox('AiLab 启动失败', error.message || String(error));
   app.exit(1);
 });
 app.on('before-quit', event => {

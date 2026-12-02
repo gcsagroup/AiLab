@@ -6,7 +6,9 @@ const { randomUUID, createHash } = require('node:crypto');
 const { bundle, localExtras, materialPrompt, componentPath, audioExtras } = require('./gguf-bundle.cjs');
 const generation = require('./generation-packages.cjs');
 const { inputModel, useService, structuredInput } = require('./llama-service.cjs');
+const { checkStructuredModel } = require('./structured-output.cjs');
 const { metadata } = require('./gguf-metadata.cjs');
+const { DEFAULT_SPECULATIVE_MODE, catalog, planFor, availability, isDraftRole, bindCustomDraft, usesCustomDraft } = require('./speculative.cjs');
 const { devices, parameters, textWorker, render, bins, invoke, prepareCompactText } = require('./trial-worker.cjs');
 const { atomicJson, contained, verify } = require('./downloads.cjs');
 const { fail } = require('./hub.cjs');
@@ -18,6 +20,8 @@ const taskRuntimes = require('./task-runtimes.json');
 const { performance } = require('node:perf_hooks');
 const { waveSeconds } = require('./trial-timing.cjs');
 const { ResidentText } = require('./resident-text.cjs');
+const library = require('./work-library.cjs');
+const { WorkExports } = require('./work-exports.cjs');
 const id = (prefix) => prefix + '-' + randomUUID().replaceAll('-', '');
 const digest = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex');
 const page = (items) => ({ items, next_cursor: null });
@@ -48,9 +52,11 @@ async function weightStamp(ref) {
   }));
   return digest([ref.model.version_id,ref.model.manifest_digest,files]);
 }
-async function fitsDevice(ref, device, config) {
+async function fitsDevice(ref, device, config, plan) {
   if (device.id==='cpu' || !Number.isFinite(device.free_bytes)) return true;
-  const files=[...new Set([ref.file,...Object.values(ref.extra)])];
+  const files=[...new Set([ref.file,...Object.entries(ref.extra)
+    .filter(([role]) => !isDraftRole(role) && role !== 'custom_draft').map(([,file]) => file)])];
+  if (plan?.draft) files.push(...(ref.customDraftFiles || [plan.draft]));
   const sizes=await Promise.all(files.map(async file=>(await fsp.stat(file)).size));
   const bytesPerElement={q4:18/32,q8:34/32}[config.kv_precision] ?? 2;
   const kv=(ref.info.kvElementsPerToken || 0)*Math.min(config.context_limit,ref.info.trainedContext || config.context_limit)*bytesPerElement;
@@ -66,6 +72,7 @@ function localView(row) {
       if (ref?.info.kind && (!kind || ref.info.kind === kind)) {
         return { ...row, kind: ref.info.kind, modality: ref.info.kind, pipeline: ref.info.pipeline,
           supports_media: !!ref.info.multimodal, supports_thinking: !!ref.info.thinking,
+          speculative_unavailable: ref.info.kind === 'text' ? availability(ref.info, ref.extra) : undefined,
           execution_available: Object.values(ref.extra).every(fs.existsSync) };
       }
     }
@@ -96,6 +103,11 @@ function projectKey(p) {
   if (!/^project-[a-zA-Z0-9-]+$/.test(p || '')) throw Error('项目编号无效。');
   return p;
 }
+function sameDecoder(a, b) {
+  if ((a.prefix_cache ?? false) !== (b.prefix_cache ?? false)) return false;
+  const mode = a.speculative_mode ?? DEFAULT_SPECULATIVE_MODE;
+  return mode === (b.speculative_mode ?? DEFAULT_SPECULATIVE_MODE) && (!usesCustomDraft(mode) || a.speculative_draft_path === b.speculative_draft_path);
+}
 class Trials {
   constructor(dir, downloads, ensureRuntime) {
     this.dir = dir;
@@ -103,6 +115,7 @@ class Trials {
     this.downloads = downloads;
     this.environment = new LocalEnvironment(downloads.modelDir);
     this.rows = new Map();
+    this.exports = new WorkExports(this);
     this.plans = new Map();
     this.queue = [];
     this.queuedSince = new Map();
@@ -113,7 +126,7 @@ class Trials {
     fs.mkdirSync(dir, { recursive: true });
     for (const name of fs
       .readdirSync(dir)
-      .filter((n) => /^(attempt|work|local|material|workflow)-[a-f0-9]{32}\.json$/.test(n))) {
+      .filter((n) => /^(attempt|work|local|material|workflow|export)-[a-f0-9]{32}\.json$/.test(n))) {
       try {
         const row = JSON.parse(fs.readFileSync(path.join(dir, name)));
         if (row.id + '.json' !== name) continue;
@@ -197,7 +210,7 @@ class Trials {
   describe(job) {
     const m = this.downloads.model(job);
     try {
-      const { info } = this.downloadedWeights(job);
+      const { info, extra } = this.downloadedWeights(job);
       return {
         ...m,
         modality: info?.kind || m.modality,
@@ -206,6 +219,7 @@ class Trials {
         execution_available: !!info?.kind,
         workflow_eligible: !!info && workflowEligible(info),
         supports_thinking: !!info?.thinking,
+        speculative_unavailable: info?.kind === 'text' ? availability(info, extra) : undefined,
         default_engine: info?.kind ? 'ailab-gguf' : undefined,
       };
     } catch {
@@ -441,6 +455,7 @@ class Trials {
           status: 'ready',
           execution_available: type === 'models',
           supports_thinking: p.info.thinking || false,
+          speculative_unavailable: p.info.kind === 'text' ? availability(p.info, p.extra) : undefined,
           default_engine: 'ailab-gguf',
           path: file,
           version_id: storedDigest,
@@ -482,7 +497,8 @@ class Trials {
   selectionFor(task) {
     const s=this.selected;
     return s && s.task===task.id && s.project===task.project_id && s.model===task.draft.model_id &&
-      s.requested===task.draft.runtime.device_id ? s : null;
+      s.requested===task.draft.runtime.device_id &&
+      sameDecoder(s.config,task.draft.runtime) ? s : null;
   }
   async verifyWeights(ref,signal) {
     const before=await weightStamp(ref);
@@ -507,11 +523,11 @@ class Trials {
       signal.throwIfAborted();
       await this.unload();
       if (release || this.closing) return;
-      const ref=this.resolve(b.model_id,b.project_id);
+      const ref=bindCustomDraft(this.resolve(b.model_id,b.project_id),b.runtime);
       if (ref.info.kind!=='text') throw Error('请选择语言基座模型。');
       const before=await this.verifyWeights(ref,signal);
       const runtime={engine:'ailab-gguf',seed:0,max_tokens:1,temperature:0,top_p:1};
-      for (const field of ['device_id','cpu_threads','context_limit','kv_precision','prefill_step_size'])
+      for (const field of ['device_id','cpu_threads','context_limit','kv_precision','prefill_step_size','speculative_mode','speculative_draft_path','prefix_cache'])
         if (b.runtime?.[field]!==undefined) runtime[field]=b.runtime[field];
       const requested=runtime.device_id;
       const task={id:b.task_id,project_id:b.project_id,kind:'text',operation:'generate',draft_revision:0,
@@ -536,7 +552,8 @@ class Trials {
         signal.throwIfAborted();
         if (await weightStamp(ref)!==before) throw Error('加载期间模型文件已变化。');
         this.selected={model:b.model_id,project:b.project_id,task:b.task_id,requested,host,stamp:before,config};
-        return {device_id:config.device_id,device_name:config.device_name,fallback:requested!==config.device_id};
+        return {device_id:config.device_id,device_name:config.device_name,fallback:requested!==config.device_id,
+          speculative_effective:config.speculative_effective, speculative_fallback:config.speculative_fallback};
       } catch(error) { await host.close(); throw error; }
     });
     this.selectionPending=pending;
@@ -552,12 +569,13 @@ class Trials {
     try {
       const intent=this.selectionRequest;
       if (!loading && intent?.task_id===task.id && intent.project_id===task.project_id &&
-          intent.model_id===draft.model_id && intent.runtime.device_id===draft.runtime.device_id)
+          intent.model_id===draft.model_id && intent.runtime.device_id===draft.runtime.device_id &&
+          sameDecoder(intent.runtime,draft.runtime))
         await this.selectionPending;
       projectKey(task.project_id);
       if (task.operation !== 'generate' || draft.operation !== 'generate' || draft.kind !== task.kind)
         throw Error('此次接入的是四类模型的运行 / 试用。');
-      ref = this.resolve(draft.model_id, task.project_id);
+      ref = bindCustomDraft(this.resolve(draft.model_id, task.project_id), draft.runtime);
       if (ref.info.kind !== task.kind) throw Error('所选 GGUF 架构与当前试用类别不匹配。');
       effective = parameters(draft, ref.info,loading);
       const hibiki = ref.info.pipeline === 'llama-hibiki';
@@ -610,11 +628,18 @@ class Trials {
       }
       const inventory = await devices(effective.device_id !== 'cpu');
       const selected=loading ? null : this.selectionFor(task);
+      const mode=inputModel(ref.info,input.prompt);
+      checkStructuredModel(mode, material, effective, ref.extra);
+      if (effective.system_prompt && ['llama-embedding', 'llama-rerank', 'llama-decision', 'llama-vocoder'].includes(mode.pipeline))
+        throw Error('当前任务不支持系统提示词。请清空系统提示词后运行。');
+      const resolvePlan = () => task.kind === 'text' ? planFor(effective.speculative_mode, mode, ref.extra, material, effective.device_id) : undefined;
+      let plan = resolvePlan();
       let device = inventory.find((d) => d.id === effective.device_id);
       if (!device) throw Error('所选设备当前不可用。');
-      if (task.kind==='text' && device.id!=='cpu' && (selected ? selected.config.device_id==='cpu' : !await fitsDevice(ref,device,effective))) {
+      if (task.kind==='text' && device.id!=='cpu' && (selected ? selected.config.device_id==='cpu' : !await fitsDevice(ref,device,effective,plan))) {
         effective=parameters({...draft,runtime:{...draft.runtime,device_id:'cpu'}},ref.info,loading);
         effective.requested_device_id=device.id;
+        plan = resolvePlan();
         device=inventory.find(d=>d.id==='cpu');
         if (!device) throw Error('显存不足，本机 CPU 推理环境不可用。');
       }
@@ -639,7 +664,14 @@ class Trials {
         effective.vram_budget_gib = Math.max(0.25, Math.floor(freeGiB * (lowMemory ? 0.5 : 0.85) * 100) / 100);
         if (lowMemory) effective.diffusion_placement = 'diffusion=' + device.id.toLowerCase() + ',te=cpu,vae=cpu';
       }
-      const mode=inputModel(ref.info,input.prompt);
+      if (plan) {
+        effective.speculative_effective = plan.id;
+        if (ref.customDraftFiles) effective.speculative_weights_stamp = await weightStamp(ref);
+        if (selected?.config.speculative_fallback && !material && effective.speculative_mode === 'auto') {
+          effective.speculative_effective = selected.config.speculative_effective;
+          effective.speculative_fallback = selected.config.speculative_fallback;
+        }
+      }
       delete effective.language_weight_conversion;
       delete effective.cpu_no_repack;
       delete effective.cpu_working_set_mib;
@@ -652,8 +684,10 @@ class Trials {
       } else if (task.kind==='text' && effective.device_id==='cpu' && (mode.compactTextBytes || mode.mappedCpuWindowBytes)) {
         const GiB=1024**3;
         const available=require('node:os').freemem();
+        const drafts = plan?.draft && effective.speculative_effective === plan.id ? (ref.customDraftFiles || [plan.draft]) : [];
+        const companionSizes = await Promise.all(drafts.map(async file => (await fsp.stat(file)).size));
         const companions=(material && ref.extra.projector ? (await fsp.stat(ref.extra.projector)).size : 0) +
-          (ref.extra.draft ? (await fsp.stat(ref.extra.draft)).size : 0);
+          companionSizes.reduce((sum, size) => sum + size, 0);
         const ctx=effective.context_limit ?? 4096;
         // The pinned, single-sequence CPU graph accounts for KV, recurrent state,
         // logits and compute arenas. Leave 1.25 GiB for backend/host allocations.
@@ -779,6 +813,10 @@ class Trials {
       events: [],
       idempotency_key: key,
       material_id: p.material,
+      material_identity: p.material ? {
+        material_version_id: this.rows.get(p.material)?.version_id,
+        input_image_manifest_digest: this.rows.get(p.material)?.manifest_digest,
+      } : undefined,
       last_event_sequence: 0,
     };
     this.save(a);
@@ -825,17 +863,36 @@ class Trials {
       a.phase = 'loading';
       a.state_version++;
       this.save(a);
-      const ref = this.resolve(a.snapshot.model_id, a.project_id);
+      const ref = bindCustomDraft(this.resolve(a.snapshot.model_id, a.project_id), a.snapshot.runtime);
       if (ref.model.manifest_digest!==a.effective_config.model_manifest_digest || ref.model.version_id!==a.effective_config.model_version_id)
         throw Error('模型版本已变化，请重新检查配置。');
       let selected=this.selectionFor({id:a.task_id,project_id:a.project_id,draft:a.snapshot});
+      const stamp = selected || ref.customDraftFiles ? await weightStamp(ref) : undefined;
+      if (ref.customDraftFiles) {
+        if (stamp !== a.effective_config.speculative_weights_stamp)
+          throw Error('自定义草稿或基座权重在检查后已变化，请重新检查。');
+        if (selected && selected.stamp !== stamp) selected = null;
+      }
+      // Prefix KV belongs to the verified weight revision, even if a path is reused.
+      if (selected && a.effective_config.prefix_cache && stamp !== selected.stamp) selected = null;
       if (!selected || selected.config.device_id!==a.effective_config.device_id || !selected.host.process) {
         if (this.selected && this.selectionRequest) restore=this.selectionRequest;
         await this.unload();
         selected=null;
-        if (a.snapshot.kind==='text') await this.verifyWeights(ref,signal);
-        else await ref.verify(signal);
-      } else if (await weightStamp(ref)!==selected.stamp) {
+        if (a.snapshot.kind==='text') {
+          const verifiedStamp = await this.verifyWeights(ref,signal);
+          // Queued trials may start without a UI preload (or after cancellation).
+          // Adopt one task-scoped host so subsequent attempts can use that KV.
+          if (a.effective_config.prefix_cache) {
+            selected = {model:a.snapshot.model_id, project:a.project_id, task:a.task_id,
+              requested:a.snapshot.runtime.device_id, config:a.effective_config, host:new ResidentText(), stamp:verifiedStamp};
+            this.selected = selected;
+            if (restore?.task_id === a.task_id && restore.project_id === a.project_id &&
+                restore.model_id === selected.model && restore.runtime.device_id === selected.requested &&
+                sameDecoder(restore.runtime, a.snapshot.runtime)) restore = undefined;
+          }
+        } else await ref.verify(signal);
+      } else if (stamp !== selected.stamp) {
         try { selected.stamp=await this.verifyWeights(ref,signal); }
         catch(error) { await this.unload(); throw error; }
       }
@@ -866,8 +923,9 @@ class Trials {
             return;
           }
           if (['timing','prefill','metrics','config','step'].includes(type)) {
-            for (const key of ['model_load_ms','service_start_ms','prefill_ms','decode_ms','prompt_tokens','prefill_tokens',
-              'completion_tokens','decode_tokens','conditioning_ms','sampling_ms','sampling_steps','vae_encode_ms','vae_decode_ms',
+            for (const key of ['model_load_ms','service_start_ms','prefill_ms','decode_ms','prompt_tokens','prefill_tokens','cached_prompt_tokens',
+              'completion_tokens','decode_tokens','decode_tokens_per_second','draft_tokens','accepted_draft_tokens','draft_verification_rounds',
+              'conditioning_ms','sampling_ms','sampling_steps','vae_encode_ms','vae_decode_ms',
               'audio_decode_ms','audio_session_ms','media_encode_ms','media_input_ms','model_process_ms','weight_prepare_ms','output_frames']) {
               if (Number.isFinite(e[key]) && e[key] >= 0) timing[key] = e[key];
             }
@@ -964,6 +1022,15 @@ class Trials {
       s = url.pathname,
       p = url.searchParams.get('project_id');
     const refresh = url.searchParams.get('refresh') === 'true';
+    if (s === '/exports/prepare' && method === 'POST') return this.exports.prepare(b);
+    if (s === '/exports' && method === 'POST') return this.exports.submit(b);
+    if (s === '/exports' && method === 'GET') return page(await Promise.all(this.list('export',p).map(row => this.exports.read(row))));
+    if (method === 'GET' && /^\/exports\/export-[a-f0-9]{32}$/.test(s)) {
+      const row = this.rows.get(s.split('/')[2]);
+      if (!row || (p && row.project_id !== p)) throw Error('当前项目缺少该导出记录。');
+      return this.exports.read(row);
+    }
+    if (s === '/models/speculative-strategies' && method === 'GET') return catalog;
     if (s==='/models/resident' && (method==='POST' || method==='DELETE')) return this.selectText(b,method==='DELETE');
     if (s === '/devices' && method === 'GET') return page(await devices(refresh));
     if (s === '/environment' && method === 'GET') return this.environment.get(refresh);
@@ -986,6 +1053,7 @@ class Trials {
       const modelId = s.split('/')[2];
       if (this.list('attempt', p).some(a => active.has(a.state) && a.snapshot?.model_id === modelId))
         throw Error('模型正在运行或排队，请先停止相关任务。');
+      if (this.selected?.project === p && this.selected.model === modelId) await this.unload();
       const local = this.rows.get(modelId);
       if (local) {
         if (local.project_id !== p) throw Error('当前项目缺少该模型。');
@@ -1009,12 +1077,22 @@ class Trials {
     if (method === 'DELETE' && /^\/tasks\/task-[\w-]+\/record$/.test(s)) {
       projectKey(p);
       const taskId = s.split('/')[2];
+      if (/^task-export-[a-f0-9]{32}$/.test(taskId)) {
+        const exportId = taskId.slice(5);
+        if (this.rows.get(exportId)?.project_id !== p) throw Error('当前项目缺少该导出记录。');
+        fs.rmSync(path.join(this.dir, exportId + '.json'), {force:true});
+        this.rows.delete(exportId);
+        return {deleted:true};
+      }
       if (this.list('attempt', p).some(a => a.task_id === taskId && active.has(a.state)))
         throw Error('任务仍在运行或排队，请先停止。');
+      if (this.selected?.project === p && this.selected.task === taskId) await this.unload();
       for (const [key, plan] of this.plans) if (plan.task?.id === taskId && plan.task.project_id === p) this.plans.delete(key);
       return {deleted:true};
     }
-    if (s === '/materials') return page(this.list('material', p));
+    if (s === '/materials' && method === 'GET') return page(this.list('material', p));
+    if (method === 'DELETE' && /^\/materials\/material-[a-f0-9]{32}$/.test(s))
+      return library.deleteMaterial(this,s.split('/')[2],p);
     if (s.startsWith('/models/') || s.startsWith('/materials/')) {
       const mid = s.split('/')[2];
       const row = this.rows.get(mid);
@@ -1076,8 +1154,10 @@ class Trials {
         (b.project_id && a.project_id !== b.project_id)
       )
         throw Error('所选产物不可保存。');
+      await library.verifiedBytes(f);
+      if (!this.rows.get(a.id)?.artifacts?.some(item => item.id === f.id)) throw Error('所选产物已删除。');
       const prev = this.list('work', a.project_id).find((w) => w.artifact_id === f.id);
-      if (prev) return prev;
+      if (prev) return library.publicWork(prev);
       const w = this.save({
         id: id('work'),
         project_id: a.project_id,
@@ -1088,23 +1168,21 @@ class Trials {
         media_type: f.media_type,
         text: f.text,
         artifacts: [f],
+        recipe: library.recipeOf(a),
         created_at: now(),
         revision: 1,
       });
-      a.saved_work_artifact_ids = [f.id];
+      a.saved_work_artifact_ids = [...new Set([...(a.saved_work_artifact_ids || []), f.id])];
       this.save(a);
-      return w;
+      return library.publicWork(w);
     }
-    if (s === '/works') return page(this.list('work', p));
-    if (/^\/works\/work-[a-f0-9]{32}$/.test(s)) {
-      const work = this.rows.get(s.slice(7));
-      if (method === 'DELETE' && work && p && work.project_id === p) {
-        work.deleted = true;
-        this.save(work);
-        return {deleted:true};
+    if (s === '/works' && method === 'GET') return page(this.list('work', p).map(library.publicWork));
+    if (/^\/works\/work-[a-f0-9]{32}(?:\/(?:materials|recipe|favorite|reuse-task|revisions))?$/.test(s)) {
+      if (method === 'DELETE' && p) {
+        for (const record of this.list('export',p).filter(row => row.state === 'running' && row.object_id === s.split('/')[2]))
+          await this.exports.read(record);
       }
-      if (work && (!p || work.project_id === p)) return work;
-      throw Error('当前项目缺少该作品。');
+      return library.workAction(this,method,url,b,idempotencyKey);
     }
     throw fail('当前 GGUF 执行器未提供该操作。', 'UNSUPPORTED_TRIAL');
   }

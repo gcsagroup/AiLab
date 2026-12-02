@@ -48,7 +48,8 @@ catch (error) { if (error.code !== 'ENOENT') throw error; }
 for (const obsolete of ['hf/svd-worker.py', 'hf/svd-config.json'])
   await rm(join(appDir, obsolete), { recursive:true, force:true });
 const sourceApp = join(root, 'apps/windows-ui');
-await cp(sourceApp, appDir, { recursive: true, filter: src => src !== join(sourceApp, 'runtime') });
+await cp(sourceApp, appDir, { recursive: true, filter: async (src, dst) =>
+  src !== join(sourceApp, 'runtime') && ((await stat(src)).isDirectory() || await differs(src, dst)) });
 const assetsDir = join(appDir, 'dist/assets');
 const currentAssets = new Set(await readdir(join(root, 'apps/windows-ui/dist/assets')));
 for (const entry of await readdir(assetsDir, {withFileTypes:true})) {

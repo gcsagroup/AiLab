@@ -1,5 +1,6 @@
 import type { Attempt } from './types';
 import { activeStates } from './ui';
+import { decoderLabel } from './SpeculativeSettings';
 
 type Measurement = { label: string; value: string; hint?: string };
 function numeric(value: unknown): number | undefined {
@@ -23,6 +24,9 @@ export function InferencePerformance({ attempt, engineMetric }: { attempt: Attem
   const active = activeStates.has(attempt.state);
   const end = active ? Date.now() : attempt.completed_at ? Date.parse(attempt.completed_at) : undefined;
   const main: Measurement[] = [], details: Measurement[] = [];
+  const speculation: Measurement[] = [];
+  const config = attempt.effective_config;
+  const actual = kind === 'text' && typeof config?.speculative_active === 'string' ? config.speculative_active : undefined;
   function addTime(rows: Measurement[], label: string, value: unknown, hint?: string) {
     const ms = numeric(value);
     if (ms !== undefined) rows.push({ label, value: duration(ms), hint });
@@ -37,12 +41,30 @@ export function InferencePerformance({ attempt, engineMetric }: { attempt: Attem
   addTime(main, active ? '已用时间' : '总耗时', p.total_ms ?? interval(attempt.created_at, end), '从提交到结束，包含排队。');
   if (kind === 'text') {
     addTime(main, '首 token 延迟', p.first_token_ms, '从开始执行到首个生成 token 或服务端首个内容片段，包含输入校验和加载。');
-    addRate('解码速度', p.decode_tokens, p.decode_ms, 'token/s', '根据执行器实际完成的逐 token 解码次数和解码耗时计算。');
+    const speed = numeric(p.decode_tokens_per_second);
+    if (speed === undefined) addRate('解码速度', p.decode_tokens, p.decode_ms, 'token/s', '解码阶段生成的 token 数除以解码耗时。');
+    else if (speed > 0) main.push({label:'解码速度', value:speed.toFixed(2) + ' token/s', hint:'引擎实测的解码吞吐，以首个词元生成后的计时为准。'});
+    const drafts = numeric(p.draft_tokens ?? attempt.result?.draft_tokens);
+    const accepted = numeric(p.accepted_draft_tokens ?? attempt.result?.accepted_draft_tokens);
+    const rounds = numeric(p.draft_verification_rounds);
+    if (actual !== 'off') {
+      if (drafts !== undefined && accepted !== undefined && accepted <= drafts) {
+        if (drafts > 0) speculation.push({label:'草稿接受率', value:(accepted / drafts * 100).toFixed(1) + '%'});
+        speculation.push({label:'已接受 / 已提出', value:accepted + ' / ' + drafts + ' token'});
+        if (rounds !== undefined) {
+          speculation.push({label:'验证轮数', value:String(rounds)});
+          if (rounds > 0) speculation.push({label:'每轮平均接受', value:(accepted / rounds).toFixed(2) + ' token',
+            hint:'主模型接受的草稿词元数除以草稿验证轮数。'});
+        }
+      }
+    }
     addRate('预填充速度', p.prefill_tokens, p.prefill_ms, 'token/s', '本次实际预填充的 token 数除以预填充耗时。');
     const input = numeric(p.prompt_tokens ?? attempt.result?.prompt_tokens);
     const output = numeric(p.completion_tokens ?? attempt.result?.completion_tokens);
-    if (!p.decode_tokens) addRate('平均输出速度', output, p.render_ms, 'token/s', '生成 token 总数除以执行器运行耗时，包含加载和预填充。');
+    if (!p.decode_tokens || speed === 0) addRate('平均输出速度', output, p.render_ms, 'token/s', '生成 token 总数除以执行器运行耗时，包含加载和预填充。');
     if (input !== undefined) details.push({ label: '输入 token', value: String(input) });
+    const reused = numeric(p.cached_prompt_tokens);
+    if (reused !== undefined) main.push({ label: '前缀缓存命中', value: reused + ' token', hint: '本次输入中，引擎实际复用的前缀词元数。' });
     if (output !== undefined) details.push({ label: '生成 token', value: String(output) });
   }
   if (kind === 'image' || kind === 'video') {
@@ -71,7 +93,7 @@ export function InferencePerformance({ attempt, engineMetric }: { attempt: Attem
   addTime(details, '模型加载', p.model_load_ms);
   addTime(details, '服务启动与模型就绪', p.service_start_ms);
   addTime(details, '提示词预填充', p.prefill_ms);
-  addTime(details, '逐 token 解码', p.decode_ms);
+  addTime(details, '解码耗时', p.decode_ms);
   addTime(details, '生成进程耗时', p.model_process_ms, '包含进程内的加载、计算及写出。');
   addTime(details, '条件编码', p.conditioning_ms);
   addTime(details, '去噪采样', p.sampling_ms);
@@ -99,12 +121,23 @@ export function InferencePerformance({ attempt, engineMetric }: { attempt: Attem
     if (generated !== undefined && attempt.result?.completion_tokens === undefined)
       details.push({ label: '生成 token', value: String(generated) });
   }
-  if (!main.length && !details.length) return null;
+  if (!main.length && !details.length && !actual && !speculation.length) return null;
   const rows = (items: Measurement[]) => items.map(row =>
     <div key={row.label} title={row.hint}><dt>{row.label}</dt><dd>{row.value}</dd></div>);
   return <section className="inference-performance" aria-label="推理性能">
     <h4>推理性能</h4>
     {!!main.length && <dl className="performance-highlights">{rows(main)}</dl>}
+    {(actual || speculation.length > 0) && <section className="speculation-performance" aria-label="投机解码结果">
+      <div className="speculation-heading">
+        <h5>投机解码</h5>{actual && <span>{decoderLabel(actual)}</span>}
+        {actual?.includes('+') && speculation.length > 0 && <small>两种策略合计</small>}
+      </div>
+      {actual && actual !== 'off' && typeof config?.speculative_draft_path === 'string' &&
+        <small className="speculation-file" title={config.speculative_draft_path}>草稿文件 · {config.speculative_draft_path.split(/[\\/]/).pop()}</small>}
+      {typeof config?.speculative_fallback === 'string' && <small>{config.speculative_fallback}</small>}
+      {speculation.length > 0 && <dl className="performance-highlights">{rows(speculation)}</dl>}
+      {actual && actual !== 'off' && !active && !speculation.length && <small>本次记录没有草稿计数。</small>}
+    </section>}
     {!!details.length && <details><summary>查看计时明细</summary>
       {p.render_ms !== undefined && <p className="muted">执行器运行时间包含模型加载、推理和媒体处理，各子阶段已计入总耗时。</p>}
       <dl className="facts">{rows(details)}</dl></details>}

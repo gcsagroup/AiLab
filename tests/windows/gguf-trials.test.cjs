@@ -64,6 +64,7 @@ test('CPU trials resolve the host maximum, retain explicit thread counts and def
   const defaults = parameters(textDraft, {});
   assert.equal(defaults.cpu_threads, maximum);
   assert.equal(defaults.kv_precision, 'f16');
+  assert.equal(defaults.speculative_mode, 'off');
   for (const count of [0, -1, 1.5, maximum + 1])
     assert.throws(() => parameters({...textDraft, runtime:{...textDraft.runtime, cpu_threads:count}}, {}), /逻辑核心数/);
   const gpu = parameters({...textDraft, runtime:{...textDraft.runtime, device_id:'Vulkan0', cpu_threads:1}}, {});
@@ -78,7 +79,7 @@ test('CPU trials resolve the host maximum, retain explicit thread counts and def
   for (const flag of ['--cache-type-k','--cache-type-v']) assert.equal(args[args.indexOf(flag)+1], 'f16');
   assert.ok(!args.includes('--flash-attn'));
   const speculative = flags('model.gguf', {specType:'draft-simple'},
-    {...defaults, cpu_threads:1, kv_precision:'q8'}, {draft:'draft.gguf'}, 'test');
+    {...defaults, cpu_threads:1, kv_precision:'q8', speculative_mode:'auto'}, {draft:'draft.gguf'}, 'test');
   for (const flag of ['--spec-draft-threads','--spec-draft-threads-batch'])
     assert.equal(speculative[speculative.indexOf(flag)+1], '1');
   for (const flag of ['--cache-type-k','--cache-type-v','--spec-draft-type-k','--spec-draft-type-v'])

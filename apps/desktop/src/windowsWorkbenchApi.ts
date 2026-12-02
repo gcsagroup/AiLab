@@ -1,10 +1,11 @@
 import { preferredTextGpu } from './types';
-import { previewApi } from './previewApi';
+import { previewApi, rememberRecipeTask } from './previewApi';
+import type { ExportRecord } from './ExportDialog';
 import type { Attempt, Task } from './types';
 
 declare global {
   interface Window {
-    ailabHF?: { filePath?: (file:File)=>string; runtime?: (action: RuntimeAction, component?: string) => Promise<RuntimeStatus>; request: (action: string, payload: unknown) => Promise<{ok: true; data: unknown} | {ok: false; error: {code: string; message: string}}> };
+    ailabHF?: { filePath?: (file:File)=>string; pickAssetPath?: (kind:'material'|'work-export') => Promise<{path:string;grant_id?:string}|null>; runtime?: (action: RuntimeAction, component?: string) => Promise<RuntimeStatus>; request: (action: string, payload: unknown) => Promise<{ok: true; data: unknown} | {ok: false; error: {code: string; message: string}}> };
   }
 }
 export type RuntimeAction = 'status' | 'prepare' | 'cancel' | 'choose-directory' | 'reset-directory';
@@ -21,6 +22,15 @@ async function native<T>(method: string, path: string, body?: unknown, idempoten
   if(!reply.handled)throw Error('本机执行服务未响应。');
   return reply.data;
 }
+type WindowsExport = ExportRecord & {project_id:string; created_at:string};
+function exportTask(record:WindowsExport):Task {
+  const attempt:Attempt = {id:record.attempt_id, project_id:record.project_id, task_id:record.task_id, state:record.state,
+    state_version:record.state_version, allowed_actions:[], created_at:record.created_at};
+  return {id:record.task_id, export_id:record.id, kind:'export', operation:'export', name:record.object_name || '作品导出',
+    project_id:record.project_id, created_at:record.created_at, draft_revision:1,
+    draft:{kind:'text',operation:'generate',model_id:null,dataset_id:null,input:{},runtime:{engine:'export', device_id:'cpu', seed:0}},
+    attempts:[attempt], latest_attempt:attempt};
+}
 function windowsTask(task:Task) {
   const r=task.draft.runtime;
   if(task.operation==='generate' && !task.draft.execution_target_id && (r.engine==='mlx'||r.device_id==='apple-gpu'||r.engine==='kokoro'||r.engine==='diffusers')){
@@ -35,10 +45,15 @@ function windowsTask(task:Task) {
 export async function windowsWorkbenchApi<T>(method:string,path:string,body?:unknown,idempotencyKey?:string):Promise<T>{
   if(!window.ailabHF)return previewApi<T>(method,path,body);
   const route=path.split('?')[0];
+  if (method === 'POST' && /^\/works\/work-[\w-]+\/reuse-task$/.test(route))
+    return rememberRecipeTask(await native<Task>(method,path,body,idempotencyKey)) as T;
+  if (method === 'GET' && /^\/tasks\/task-export-[a-f0-9]{32}$/.test(route))
+    return exportTask(await native<WindowsExport>('GET',path.replace('/tasks/task-export-','/exports/export-'))) as T;
   if (method === 'DELETE' && /^\/tasks\/task-[\w-]+$/.test(route)) {
     const project = new URL(path, 'https://preview.invalid').searchParams.get('project_id');
     if (!project) throw Error('请选择当前项目。');
     await native('DELETE', route + '/record?project_id=' + encodeURIComponent(project));
+    if (route.startsWith('/tasks/task-export-')) return {deleted:true} as T;
     if (route.startsWith('/tasks/task-wf-')) {
       const key = 'ailab-hidden-workflow-tasks:' + project;
       const hidden: string[] = JSON.parse(localStorage.getItem(key) || '[]');
@@ -72,13 +87,18 @@ export async function windowsWorkbenchApi<T>(method:string,path:string,body?:unk
     const {items}=await native<{items:Attempt[]}>('GET','/attempts?'+filter);
     const attach=(task:Task)=>{windowsTask(task);task.attempts=items.filter(a=>a.task_id===task.id);task.latest_attempt=task.attempts[0];return task;};
     if('items' in reply) {
-      const workflowTasks = await native<{items:Task[]}>('GET', '/workflow-tasks?' + filter);
+      const [workflowTasks, exports] = await Promise.all([
+        native<{items:Task[]}>('GET', '/workflow-tasks?' + filter),
+        native<{items:WindowsExport[]}>('GET','/exports?' + filter),
+      ]);
       const project = new URL(path, 'https://preview.invalid').searchParams.get('project_id');
       const hidden: string[] = project ? JSON.parse(localStorage.getItem('ailab-hidden-workflow-tasks:' + project) || '[]') : [];
-      reply.items = [...reply.items, ...workflowTasks.items.filter(task => !hidden.includes(task.id))].map(attach).sort((a,b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      reply.items = [...reply.items, ...workflowTasks.items.filter(task => !hidden.includes(task.id))].map(attach);
+      reply.items.push(...exports.items.map(exportTask));
+      reply.items.sort((a,b) => (b.created_at || '').localeCompare(a.created_at || ''));
     } else attach(reply);
     return reply as T;
   }
-  if(/^\/(?:models|model-catalog|model-downloads|capabilities|devices|environment|attempts|materials|artifacts|works)(?:[/?]|$)/.test(route))return native<T>(method,path,body,idempotencyKey);
+  if(/^\/(?:models|model-catalog|model-downloads|capabilities|devices|environment|attempts|materials|artifacts|works|exports)(?:[/?]|$)/.test(route))return native<T>(method,path,body,idempotencyKey);
   return previewApi<T>(method,path,body);
 }

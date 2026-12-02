@@ -5,12 +5,12 @@ const {createHash,randomUUID} = require('node:crypto');
 
 // Derived weights belong to the installed model. Publish the completed file in
 // one filesystem operation so another trial can never open a partial layout.
-async function cachedLayout(file, family, identity, expected, signal, build) {
+async function cachedLayout(file, family, identity, expected, signal, build, directory = path.dirname(file)) {
   signal?.throwIfAborted();
   const before=await fs.stat(file);
   const key=createHash('sha256').update(JSON.stringify([path.basename(file),before.size,before.mtimeMs,identity]))
     .digest('hex').slice(0,24);
-  const target=path.join(path.dirname(file),'.ailab-'+family+'-v1-'+key+'.prepared');
+  const target=path.join(directory,'.ailab-'+family+'-v1-'+key+'.prepared');
   async function existing() {
     try {
       const info=await fs.stat(target);

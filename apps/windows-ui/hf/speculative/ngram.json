@@ -1,0 +1,8 @@
+{
+  "id": "ngram",
+  "label": "n-gram",
+  "description": "从系统提示词、用户输入和已生成文本中查找重复片段，用作候选草稿。",
+  "type": "ngram-simple",
+  "args": ["--spec-ngram-simple-size-n", "4", "--spec-ngram-simple-size-m", "8"],
+  "order": 1
+}

@@ -227,7 +227,7 @@ class OfficialModels {
     const {method, body, idempotencyKey} = request;
     const project = url.searchParams.get('project_id');
     if (this.workflows.handles(url.pathname) && !url.pathname.endsWith('/record')) return handled(await this.workflows.request(request, url));
-    if (/^\/(?:models|materials|devices|capabilities|environment|attempts|artifacts|works)(?:\/|$)/.test(url.pathname) || /^\/tasks\/task-[\w-]+\/(?:attempts|preflight|record)$/.test(url.pathname))
+    if (/^\/(?:models|materials|devices|capabilities|environment|attempts|artifacts|works|exports)(?:\/|$)/.test(url.pathname) || /^\/tasks\/task-[\w-]+\/(?:attempts|preflight|record)$/.test(url.pathname))
       return handled(await this.trials.request(request));
     if (method === 'GET' && url.pathname === '/model-catalog/search') {
       const q = (url.searchParams.get('q') || '').trim();

@@ -1,7 +1,6 @@
 'use strict';
 const { createHash, randomUUID } = require('node:crypto');
 const { createReadStream } = require('node:fs');
-const { open } = require('node:fs/promises');
 const kinds = ['image', 'video', 'audio'];
 const labels = { image: '商品图片', video: '商品视频', audio: '中文配音' };
 const media = { image: 'image/png', video: 'video/mp4', audio: 'audio/wav' };
@@ -124,20 +123,9 @@ class Workflows {
     const accepted = { step_id: kind, step_attempt_id: record.id, input_revision: step.input_revision, attempt_id: attempt.id,
       artifact_id: file.id, artifact_sha256: file.sha256, work_id: work.id, mode: record.mode, computed: record.mode === 'compute' };
     if (kind === 'image') {
-      const materialId = file.id.replace(/^artifact-/, 'material-');
-      if (!this.trials.rows.has(materialId)) {
-        const handle = await open(file.path, 'r');
-        const header = Buffer.alloc(24);
-        try {
-          const { bytesRead } = await handle.read(header, 0, header.length, 0);
-          if (bytesRead !== header.length || header.toString('ascii', 12, 16) !== 'IHDR') throw Error('首帧 PNG 文件不完整。');
-        } finally { await handle.close(); }
-        this.trials.save({ id: materialId, project_id: run.project_id, kind: 'image',
-        name: run.name + ' · 首帧', status: 'ready', format: 'png', media_type: file.media_type, path: file.path,
-        width: header.readUInt32BE(16), height: header.readUInt32BE(20), version_id: file.sha256,
-        manifest_digest: file.sha256, total_bytes: file.size, source_work_id: work.id, created_at: timestamp() });
-      }
-      accepted.material_id = materialId;
+      const material = await this.trials.request({method:'POST', path:'/works/' + work.id + '/materials',
+        body:{project_id:run.project_id, name:run.name + ' · 首帧'}});
+      accepted.material_id = material.id;
     }
     step.accepted = accepted;
     note(run, 'accepted', { step_id: kind, artifact_id: file.id });

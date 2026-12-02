@@ -10,6 +10,8 @@ export type ExportRecord = { id: string; task_id: string; attempt_id: string; ob
 const terminal = new Set(['succeeded', 'failed', 'cancelled']);
 
 export default function ExportDialog({ object, projectId, initial, onClose, onChanged }: { object: ExportObject; projectId: string; initial?: ExportRecord; onClose: () => void; onChanged: () => void }) {
+  const nativePicker = object.type === 'work' ? window.ailabHF?.pickAssetPath : undefined;
+  const pickerAvailable = canPickFile() || Boolean(nativePicker);
   const captureLibraryRead = useContext(LibraryReadContext);
   const [selection, setSelection] = useState<ImportSelection>({ path: '' });
   const [plan, setPlan] = useState<ExportPlan | null>(null);
@@ -50,7 +52,7 @@ export default function ExportDialog({ object, projectId, initial, onClose, onCh
   async function choose() {
     const isCurrent = capture(); scope.current = isCurrent;
     setError('');
-    try { const chosen = await pickExportDirectory(); if (isCurrent() && chosen) { setSelection(chosen); setPlan(null); submitKey.current = null; } }
+    try { const chosen = await (nativePicker ? nativePicker('work-export') : pickExportDirectory()); if (isCurrent() && chosen) { setSelection(chosen); setPlan(null); submitKey.current = null; } }
     catch (e) { if (isCurrent()) setError(errorMessage(e)); }
   }
   async function inspect() {
@@ -116,7 +118,7 @@ export default function ExportDialog({ object, projectId, initial, onClose, onCh
       {terminal.has(record.state) && record.state !== 'succeeded' && <Button busy={busy} disabled={unknownSelection} onClick={() => { setWorkSelection(record.work_revision_id); setRecord(null); setPlan(null); setError(''); }}>重新检查导出</Button>}
       <small className="muted">记录编号：{record.id}</small>
     </section> : <div className="form-stack">
-      <label>保存目录<div className="input-action"><input aria-label="导出保存目录" value={selection.path} readOnly={canPickFile()} disabled={busy} onChange={e => { setSelection({ path: e.target.value }); setPlan(null); }} placeholder={canPickFile() ? '选择本机保存目录' : '输入开发环境已授权的导出目录'} />{canPickFile() && <Button disabled={busy} onClick={choose}><FolderOpen size={15} />选择目录</Button>}</div></label>
+      <label>保存目录<div className="input-action"><input aria-label="导出保存目录" value={selection.path} readOnly={pickerAvailable} disabled={busy} onChange={e => { setSelection({ path: e.target.value }); setPlan(null); }} placeholder={pickerAvailable ? '选择本机保存目录' : '输入开发环境已授权的导出目录'} />{pickerAvailable && <Button disabled={busy} onClick={choose}><FolderOpen size={15} />选择目录</Button>}</div></label>
       {!plan && <Button primary busy={busy} disabled={!selection.path.trim()} onClick={inspect}>检查导出范围</Button>}
       {plan && <section className="review-box" aria-label="导出范围检查"><h3>{object.name}</h3><dl className="facts"><div><dt>文件数</dt><dd>{plan.file_count}</dd></div><div><dt>预计占用</dt><dd>{readableSize(plan.total_bytes)}</dd></div><div><dt>目标目录</dt><dd>{plan.target_dir}</dd></div></dl>
         {plan.dependencies.map(dependency => <p className={dependency.included ? 'muted' : 'warning'} key={`${dependency.type}:${dependency.id}`}>{dependency.description} · {dependency.included ? '包含在本次包内' : '需要另行准备，不包含在本次包内'}</p>)}

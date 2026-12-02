@@ -1,0 +1,8 @@
+{
+  "id": "dflash",
+  "label": "DFlash",
+  "description": "配套草稿模型并行预测多个词元，命中时可加快解码。",
+  "type": "draft-dflash",
+  "companion": true,
+  "order": 3
+}

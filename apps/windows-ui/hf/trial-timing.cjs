@@ -88,4 +88,15 @@ async function waveSeconds(file) {
     if (bytes > 0 && rate > 0) return bytes / rate;
   } finally { await handle.close(); }
 }
-module.exports = { timedMediaInvoke, waveSeconds };
+function requestSpeculativeMetrics(before, after, timings) {
+  if (!before || !after) return;
+  const drafted = after.draft_tokens - before.draft_tokens;
+  const accepted = after.accepted_draft_tokens - before.accepted_draft_tokens;
+  const rounds = after.draft_verification_rounds - before.draft_verification_rounds;
+  if (drafted < 0 || accepted < 0 || accepted > drafted || rounds < 0 || rounds > drafted ||
+      (drafted > 0 && !rounds) ||
+      (timings.draft_tokens !== undefined && timings.draft_tokens !== drafted) ||
+      (timings.accepted_draft_tokens !== undefined && timings.accepted_draft_tokens !== accepted)) return;
+  return {draft_tokens:drafted, accepted_draft_tokens:accepted, draft_verification_rounds:rounds};
+}
+module.exports = { timedMediaInvoke, waveSeconds, requestSpeculativeMetrics };

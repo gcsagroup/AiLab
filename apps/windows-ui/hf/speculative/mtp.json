@@ -1,0 +1,9 @@
+{
+  "id": "mtp",
+  "label": "MTP",
+  "description": "利用模型自带或配套的多词元预测头，额外显存开销通常较小。",
+  "type": "draft-mtp",
+  "embedded": "hasMtp",
+  "companion": true,
+  "order": 2
+}

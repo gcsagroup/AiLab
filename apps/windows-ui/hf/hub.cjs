@@ -146,7 +146,7 @@ class HubClient {
         else if (detail.repoId.toLowerCase() === 'gradium/phonon-31m-en-audiocpp')
           throw fail('Phonon GGUF 缺少默认音色文件 ' + assetName, 'INCOMPLETE_MODEL');
       }
-      if (!/^(mmproj|mtp|eagle3|dflash)[-_.]/i.test(base)) {
+      if (!/^(mmproj|mtp|eagle3|dflash|dspark)[-_.]/i.test(base)) {
         const dir = chosen.path.slice(0, -base.length);
         const {publishedProjector}=require('./cogvlm-layout.cjs');
         const candidates = siblings.filter(f => /(?:^|\/)mmproj[^/]*\.gguf$/i.test(f.path) || publishedProjector(detail.repoId,f));

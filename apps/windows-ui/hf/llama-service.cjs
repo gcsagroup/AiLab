@@ -6,13 +6,28 @@ const { trialThreads } = require('./trial-devices.cjs');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createInterface } = require('node:readline');
+const { runtimePlan, usesCustomDraft } = require('./speculative.cjs');
+const { requestSpeculativeMetrics } = require('./trial-timing.cjs');
+const { checkStructuredModel, compileOutputTemplate } = require('./structured-output.cjs');
 
 function useService(info, extra = {}, media, runtime = {}) {
+  if (runtime.prefix_cache) {
+    const supported = (info.kind === 'text' || info.pipeline === 'llama-ocr') && (!info.pipeline ||
+      ['llama-chat', 'llama-gptj', 'llama-ocr'].includes(info.pipeline) ||
+      (info.pipeline === 'llama-qwen4exp-ple' && (extra.recovery_lora || extra.draft)));
+    if (!supported || (info.legacyCogChat && media && runtime.device_id === 'cpu'))
+      throw Error('当前模型或输入使用的执行器不支持前缀缓存，请关闭前缀缓存后运行。');
+  }
+  if (runtime.structured_output) {
+    checkStructuredModel(info, media, runtime, extra);
+    return true;
+  }
+  if (runtimePlan(runtime, info, extra, media).types.length || runtime.prefix_cache) return true;
   if (runtime.cpu_working_set_mib && info.arch!=='rnd1') return true;
   if (info.pipeline === 'llama-qwen4exp-ple' && !extra.draft && !extra.recovery_lora) return false;
+  if (runtime.system_prompt?.trim() && info.chat && !['llama-plm', 'llama-step35-full', 'llama-seq2seq'].includes(info.pipeline)) return true;
   if (extra.ple_table) return true;
   return (
-    !!extra.draft ||
     !!info.legacyInklingLoop ||
     !!info.legacyGraniteShared ||
     (info.kind==='text' && !!info.legacyQ4) ||
@@ -126,7 +141,7 @@ function museAnswerStream(onThought = () => {}) {
     },
   };
 }
-function flags(file, info, r, extra, key) {
+function flags(file, info, r, extra, key, plan = runtimePlan(r, info, extra)) {
   const ctx = Math.min(r.context_limit || 4096, info.trainedContext || 4096);
   const whole = ['llama-embedding', 'llama-rerank', 'llama-decision'].includes(info.pipeline);
   const chunk = whole ? ctx : Math.min(ctx, r.prefill_step_size || 2048);
@@ -161,9 +176,16 @@ function flags(file, info, r, extra, key) {
   if (r.device_id === 'cpu') {
     const threads = String(trialThreads(r));
     args.push('--no-mmproj-offload', '--threads', threads, '--threads-batch', threads);
-    if (extra.draft) args.push('--spec-draft-threads', threads, '--spec-draft-threads-batch', threads);
+    if (plan.draft) args.push('--spec-draft-threads', threads, '--spec-draft-threads-batch', threads);
   }
   if (info.pipeline === 'llama-hibiki') args.push('--seed', String(r.seed));
+  if (info.kind === 'text' || info.pipeline === 'llama-ocr') {
+    // One slot per resident task. On each request let b12648 compare the slot
+    // with saved token prefixes, including branches from earlier attempts.
+    const cacheEnabled = r.prefix_cache === true;
+    args.push(cacheEnabled ? '--cache-prompt' : '--no-cache-prompt', '--cache-ram', cacheEnabled ? '256' : '0');
+    if (cacheEnabled) args.push('--slot-prompt-similarity', '0');
+  }
   const compactCpu=r.device_id==='cpu' && (r.language_weight_conversion || r.cpu_no_repack ||
     (extra.ple_table && extra.recovery_lora));
   if (compactCpu) args.push('--no-repack');
@@ -183,13 +205,13 @@ function flags(file, info, r, extra, key) {
     args.push('--mmproj', extra.projector);
     if (r.device_id?.startsWith('CUDA')) args.push('--mmproj-device', r.device_id);
   }
-  if (extra.draft)
+  if (plan.types.length)
+    args.push('--slots', '--metrics', '--spec-type', plan.types.join(','), ...plan.args);
+  else args.push('--spec-type', 'none');
+  if (plan.draft)
     args.push(
-      '--slots',
       '--spec-draft-model',
-      extra.draft,
-      '--spec-type',
-      info.specType,
+      plan.draft,
       '--spec-draft-device',
       r.device_id === 'cpu' ? 'none' : r.device_id,
       '--spec-draft-ngl',
@@ -200,7 +222,7 @@ function flags(file, info, r, extra, key) {
   const cache = { q4: 'q4_0', q8: 'q8_0', f16: 'f16' }[r.kv_precision];
   if (cache) {
     args.push('--cache-type-k', cache, '--cache-type-v', cache);
-    if (extra.draft) args.push('--spec-draft-type-k', cache, '--spec-draft-type-v', cache);
+    if (plan.draft) args.push('--spec-draft-type-k', cache, '--spec-draft-type-v', cache);
     if (cache !== 'f16') args.push('--flash-attn', 'on');
   }
   return args;
@@ -238,6 +260,7 @@ async function withServer(exe, args, key, env, signal, run) {
       if (m) address = 'http://127.0.0.1:' + m[1];
       tail = (tail + '\n' + line.replaceAll(key, '***')).slice(-2400);
     });
+  let initialized = false;
   try {
     const startup = AbortSignal.any([lifetime.signal, AbortSignal.timeout(240000)]);
     while (true) {
@@ -253,14 +276,15 @@ async function withServer(exe, args, key, env, signal, run) {
       }
       await delay(80, null, { signal: startup });
     }
-    if (args.includes('--spec-draft-model')) {
+    if (args.includes('--slots')) {
       const state = await fetch(address + '/slots', {
         headers: { Authorization: 'Bearer ' + key },
         signal: lifetime.signal,
       });
       if (!state.ok || !(await state.json()).some((slot) => slot.speculative === true))
-        throw Error('主模型与推测解码头未能启用联合推理。');
+        throw Error('引擎无法为此模型启用所选投机解码方式。');
     }
+    initialized = true;
     const post = async (route, body) => {
       const response = await fetch(address + route, {
         method: 'POST',
@@ -276,25 +300,68 @@ async function withServer(exe, args, key, env, signal, run) {
     };
     return await run(post,mappedLimit, {address,key,signal:lifetime.signal});
   } catch (e) {
-    throw failure || (signal?.aborted ? Error('运行已停止。') : e);
+    const error = failure || (signal?.aborted ? Error('运行已停止。') : e);
+    if (!initialized && args.includes('--slots') && !signal?.aborted) error.speculativeStartup = true;
+    throw error;
   } finally {
     signal?.removeEventListener('abort', aborted);
     child.kill();
     await closed;
   }
 }
+async function* responseLines(body) {
+  let pending = '';
+  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop();
+    yield* lines;
+  }
+  if (pending) yield pending;
+}
+
+// The private server has one slot. Read its counters on both sides of the
+// completion so a resident model's earlier requests never enter this result.
+async function speculativeCounters({address, key, signal}) {
+  try {
+    const response = await fetch(address + '/metrics', {
+      headers: {Authorization: 'Bearer ' + key},
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+    });
+    if (!response.ok) { await response.body?.cancel(); return; }
+    const counters = {};
+    const keys = {draft_tokens:'draft_tokens', accepted_tokens:'accepted_draft_tokens', drafts:'draft_verification_rounds'};
+    for (const match of (await response.text()).matchAll(/^llamacpp:spec_decode_num_(draft_tokens|accepted_tokens|drafts)_total[ \t]+([\d.eE+-]+)\s*$/gm)) {
+      const value = Number(match[2]);
+      if (Number.isSafeInteger(value) && value >= 0) counters[keys[match[1]]] = value;
+    }
+    if (Object.keys(counters).length === 3) return counters;
+  } catch { signal.throwIfAborted(); }
+}
+
 async function runService({ exe, env, file, info, r, extra, media, decisionMedia = [], prompt, out, signal, event = () => {}, resident, preload }) {
+  checkStructuredModel(info, media, r, extra);
+  if (r.structured_output && info.thinking) r = { ...r, thinking: 'disabled' };
   if (info.normalizeNfc) prompt=prompt.normalize('NFC');
   if (info.legacyCogChat && !media && extra.projector) extra={...extra,projector:undefined};
   const key = randomBytes(24).toString('hex');
-  const args = flags(file, info, r, extra, key);
+  const plan = runtimePlan(r, info, extra, media);
+  if (plan.draft && plan.prepareDraft) {
+    try {
+      const custom = usesCustomDraft(r.speculative_mode);
+      plan.draft = await plan.prepareDraft(plan.draft, info, media,
+        custom ? r.speculative_weights_stamp : r.model_manifest_digest, signal, custom ? path.dirname(file) : undefined);
+    }
+    catch (error) { error.speculativeStartup = true; throw error; }
+  }
+  const args = flags(file, info, r, extra, key, plan);
   if (r.cpu_working_set_mib) {
     exe=path.join(path.dirname(exe),'ailab-gguf.exe');
     args.unshift('--bounded-service',String(r.cpu_working_set_floor_mib),String(r.cpu_working_set_mib));
   }
   const data = preload ? null : structuredInput(prompt, info.pipeline);
   const startup = performance.now();
-  const run = async (post,mappedLimit, connection) => {
+  const generate = async (post, mappedLimit, connection, constraint) => {
+    if (r.speculative_effective) event('execution_parameters', {speculative_active:r.speculative_effective});
     event('timing', { service_start_ms: performance.now() - startup });
     if (info.pipeline==='llama-hibiki')
       return require('./hibiki.cjs').translate(connection,media,out);
@@ -306,7 +373,6 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
           ? { type: 'input_audio', input_audio: { data: buf.toString('base64'), format: 'wav' } }
           : { type: 'image_url', image_url: { url: 'data:image/png;base64,' + buf.toString('base64') } };
     }
-    const content = part ? [part, { type: 'text', text: prompt }] : prompt;
     let text;
     if (info.pipeline === 'llama-tts') {
       const res = await post('/tts', {
@@ -325,7 +391,8 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
       await fs.writeFile(path.join(out, 'result.wav'), wav);
       return { name: 'result.wav', media_type: 'audio/wav' };
     } else if (info.pipeline === 'llama-embedding') {
-      const result = await (await post('/embeddings', { input: part ? { content } : prompt })).json();
+      const input = part ? { content: [part, { type: 'text', text: prompt }] } : prompt;
+      const result = await (await post('/embeddings', { input })).json();
       if (!result[0]?.embedding?.length) throw Error('模型未返回向量。');
       text = JSON.stringify(result);
     } else if (info.pipeline === 'llama-rerank') {
@@ -348,8 +415,20 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
       text = JSON.stringify(await (await post('/v1/systemone', data)).json(), null, 2);
     } else {
       let chat = info.chat || !!part;
-      let body = chat ? { messages: [{ role: 'user', content }] } : { prompt };
-      if (info.legacyQwenChat) body.messages.unshift({role:'system',content:'You are a helpful assistant.'});
+      let system = r.system_prompt?.trim() ? r.system_prompt : '';
+      if (constraint) prompt += '\n\n请按下面的 JSON 模板回答。保留字段名和结构，根据任务填写值。\n' + constraint.example;
+      if (info.normalizeNfc) system = system.normalize('NFC');
+      // Raw completion and the CogVLM question template only accept a text prefix.
+      if (system && (!chat || info.legacyCogChat)) {
+        prompt = system + '\n\n' + prompt;
+        system = '';
+      }
+      if (!system && info.legacyQwenChat) system = 'You are a helpful assistant.';
+      const userContent = part ? [part, { type: 'text', text: prompt }] : prompt;
+      let body = chat ? { messages: [
+        ...(system ? [{ role: 'system', content: system }] : []),
+        { role: 'user', content: userContent },
+      ] } : { prompt };
       let directTokenCount;
       let stops=r.stop;
       const harmony=info.arch==='gpt-oss' || info.harmonyChannels;
@@ -429,8 +508,11 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
       // string. Its native route accepts both token IDs and image data.
       const native = directTokenCount!==undefined && !!extra.projector;
       const route = chat ? '/v1/chat/completions' : native ? '/completion' : '/v1/completions';
+      const before = plan.types.length ? await speculativeCounters(connection) : undefined;
       const res = await post(route, {
         ...body,
+        cache_prompt: r.prefix_cache === true,
+        ...(constraint ? { grammar: constraint.rules } : {}),
         stream: true,
         ...(!native ? { stream_options: { include_usage: true } } : {}),
         temperature: r.temperature,
@@ -452,21 +534,23 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
         else bufferedThought += fragment;
       }
       const recipientReader=info.museRecipients ? museAnswerStream(receiveThought) : null;
-      const lines = createInterface({
-        input: require('node:stream').Readable.fromWeb(res.body),
-        crlfDelay: Infinity,
-      });
-      for await (const line of lines) {
+      for await (const line of responseLines(res.body)) {
         if (!line.startsWith('data:')) continue;
         const raw = line.slice(5).trim();
         if (raw === '[DONE]') break;
         const payload = JSON.parse(raw);
         if (payload.error) throw Error(payload.error.message);
         const timings = payload.timings;
+        const cached = payload.usage?.prompt_tokens_details?.cached_tokens ?? timings?.cache_n;
+        if (r.prefix_cache && Number.isSafeInteger(cached) && cached >= 0) metrics.cached_prompt_tokens = cached;
         if (timings) {
+          if (Number.isInteger(timings.draft_n)) metrics.draft_tokens = timings.draft_n;
+          if (Number.isInteger(timings.draft_n_accepted)) metrics.accepted_draft_tokens = timings.draft_n_accepted;
           if (Number.isFinite(timings.prompt_ms)) metrics.prefill_ms = timings.prompt_ms;
           if (Number.isInteger(timings.prompt_n)) metrics.prefill_tokens = timings.prompt_n;
           if (Number.isFinite(timings.predicted_ms)) metrics.decode_ms = timings.predicted_ms;
+          if (Number.isFinite(timings.predicted_per_second) && timings.predicted_per_second >= 0)
+            metrics.decode_tokens_per_second = timings.predicted_per_second;
           if (Number.isInteger(timings.predicted_n)) metrics.decode_tokens = metrics.completion_tokens = timings.predicted_n;
         }
         if (Number.isInteger(payload.usage?.completion_tokens)) metrics.completion_tokens = payload.usage.completion_tokens;
@@ -482,6 +566,7 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
         }
         receiveThought(choice.delta?.reasoning_content);
         const token = recipientReader ? recipientReader.push(rawToken,!!choice.finish_reason) : rawToken;
+        constraint?.accept(token);
         text += token;
         if (r.stream && token) event('token', { text: token });
         if (choice.finish_reason) {
@@ -491,11 +576,21 @@ async function runService({ exe, env, file, info, r, extra, media, decisionMedia
       }
       if (bufferedThought) event('reasoning', { text: bufferedThought });
       if (!finished) throw Error('llama.cpp 流式输出中断。');
+      if (constraint) {
+        constraint.finish(metrics.finish_reason);
+        JSON.parse(text);
+      }
+      if (before) Object.assign(metrics, requestSpeculativeMetrics(before, await speculativeCounters(connection), metrics));
       event('metrics', metrics);
       if (!text.trim() && (reasoning || recipientReader?.sawPrivate)) throw Error('模型已生成思考内容，尚未输出最终回答。请增加最大输出 token。');
     }
     await fs.writeFile(path.join(out, 'result.txt'), text);
     return { name: 'result.txt', media_type: 'text/plain', text };
+  };
+  const run = async (...args) => {
+    const constraint = r.structured_output && !preload ? await compileOutputTemplate(r.output_template) : undefined;
+    try { return await generate(...args, constraint); }
+    finally { constraint?.dispose(); }
   };
   if (!resident) return withServer(exe,args,key,env,signal,run);
   const identity=JSON.stringify([exe,...args.map(arg=>arg===key?'':arg)]);

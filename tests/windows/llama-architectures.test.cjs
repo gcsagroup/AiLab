@@ -559,13 +559,111 @@ test('draft, audio codec and projector are bound to a base, complete shard sets 
   assert.equal(result.extra.shard_00002, last);
   assert.equal(result.info.acceptsImage, true);
   assert.equal(localExtras({ path: first, component_digests: { shard_00002: 'hash' } }).shard_00002, last);
-  const args = flags(first, result.info, { device_id: 'cpu', kv_precision: 'q8' }, result.extra, 'nonce');
+  const args = flags(first, result.info, { device_id: 'cpu', kv_precision: 'q8', speculative_mode:'auto' }, result.extra, 'nonce');
   for (const val of ['--mmproj', proj, '--spec-type', 'draft-eagle3', head, 'q8_0', '--offline'])
     assert.ok(args.includes(val), val);
   const speech = write('speech', 'tiny-voca'),
     codec = write('codec', 'clip', { 'clip.has_gen_audio_encoder': true });
   assert.equal(bundle([speech, proj]), null);
   assert.equal(bundle([speech, codec]).info.pipeline, 'llama-tts');
+});
+
+test('speculation resolves the selected head, combinations, and embedded versus split MTP by tensor layout', t => {
+  const {planFor,availability} = require('../../apps/windows-ui/hf/speculative.cjs');
+  const write = fixture(t);
+  const fields = {'qwen35.nextn_predict_layers':1};
+  const base = write('base', 'qwen35', fields, 'blk.0.attn_norm.weight');
+  const mtp = write('mtp', 'qwen35', fields, 'blk.24.nextn.eh_proj.weight');
+  const merged = write('merged', 'qwen35', fields, [['blk.0.attn_norm.weight',[1]], ['blk.24.nextn.eh_proj.weight',[1]]]);
+  const dflash = write('plain', 'dflash'), dspark = write('some-head', 'dflash', {}, 'markov_w1.weight');
+  const projector = write('projector', 'clip', {'clip.has_vision_encoder':true});
+  assert.match(availability(metadata(base), {}).mtp, /缺少/);
+  assert.equal(planFor('auto', metadata(merged)).id, 'mtp');
+  assert.equal(planFor('mtp', metadata(merged)).draft, undefined);
+  assert.equal(planFor('ngram+mtp', {...metadata(merged),specType:'draft-mtp'}, {draft:mtp}).draft, undefined);
+  assert.equal(bundle([mtp]), null);
+  const pack = bundle([base, projector, dflash, dspark, mtp]);
+  assert.deepEqual(pack.extra, {projector, draft_dflash:dflash, draft_dspark:dspark, draft_mtp:mtp});
+  assert.deepEqual(availability(pack.info,pack.extra), {});
+  for (const [id, file] of Object.entries({mtp, dflash, dspark})) {
+    for (const combined of [false,true]) {
+      const mode = combined ? 'ngram+' + id : id;
+      const args = flags(base,pack.info,{device_id:'cpu',speculative_mode:mode},pack.extra,'test');
+      assert.equal(args[args.indexOf('--spec-type') + 1], (combined ? 'ngram-simple,' : '') + 'draft-' + id);
+      assert.equal(args[args.indexOf('--spec-draft-model') + 1], file);
+      assert.ok(args.includes(projector));
+    }
+  }
+  for (const mode of [undefined,'ngram','off']) {
+    const args = flags(base,pack.info,{device_id:'cpu',speculative_mode:mode},pack.extra,'test');
+    assert.ok(!args.includes('--spec-draft-model'));
+    assert.equal(args[args.indexOf('--spec-type') + 1], mode === 'ngram' ? 'ngram-simple' : 'none');
+  }
+  assert.throws(() => planFor('ngram+dspark',metadata(base)), /DSpark.*缺少/);
+  assert.throws(() => planFor('ngram+off',metadata(base)), /未知/);
+  assert.throws(() => planFor('ngram',{kind:'text',pipeline:'llama-embedding'}), /自回归/);
+  const headersOnly = write('last-copy', 'dflash', {}, 'markov_w1.weight');
+  assert.equal(bundle([base,dspark,headersOnly]),null);
+});
+
+test('custom mode uses the selected GGUF even with embedded MTP and a bundled head', t => {
+  const {bindCustomDraft, planFor} = require('../../apps/windows-ui/hf/speculative.cjs');
+  const write = fixture(t);
+  const base = write('base','qwen35');
+  const bundled = write('included','dflash');
+  const projector = write('image','clip');
+  const ref = {file:base,info:{...metadata(base),hasMtp:true,specType:'draft-dflash'},extra:{draft:bundled,projector},
+    verificationFiles:[base,bundled,projector]};
+  function custom(file, mode = 'custom') {
+    const bound = bindCustomDraft(ref,{speculative_mode:mode,speculative_draft_path:file});
+    assert.ok(bound.verificationFiles.includes(file));
+    return bound;
+  }
+  for (const [file,type] of [
+    [write('small model','qwen35'),'draft-simple'],
+    [write('my mtp','qwen35',{'qwen35.nextn_predict_layers':1},'blk.24.nextn.eh_proj.weight'),'draft-mtp'],
+    [write('flash','dflash'),'draft-dflash'],
+    [write('spark','dflash',{},'markov_w1.weight'),'draft-dspark'],
+    [write('eagle','eagle3'),'draft-eagle3'],
+  ]) {
+    for (const mode of ['custom','ngram+custom']) {
+      const bound = custom(file,mode);
+      const args = flags(base,bound.info,{device_id:'cpu',speculative_mode:mode},bound.extra,'test');
+      const combined = mode === 'ngram+custom';
+      assert.equal(args[args.indexOf('--spec-type') + 1],(combined ? 'ngram-simple,' : '') + type);
+      assert.equal(args.includes('--spec-ngram-simple-size-n'),combined);
+      assert.equal(args[args.indexOf('--spec-draft-model') + 1],file);
+      assert.ok(!args.includes(bundled));
+      assert.ok(args.includes(projector));
+    }
+  }
+  const first = write('my-00001-of-00002','qwen35',{'split.count':2});
+  assert.throws(() => custom(first),/00002-of-00002/);
+  const second = write('my-00002-of-00002','qwen35',{'split.count':2});
+  assert.deepEqual(custom(first).customDraftFiles,[first,second]);
+  assert.throws(() => custom(second),/首分片/);
+  assert.throws(() => planFor('custom',ref.info,custom(projector).extra),/无法用作草稿/);
+  assert.throws(() => planFor('ngram+custom',ref.info,custom(projector).extra),/无法用作草稿/);
+  assert.throws(() => planFor('ngram+custom',ref.info,ref.extra),/请选择/);
+  assert.throws(() => custom(undefined),/请选择/);
+  assert.equal(bindCustomDraft(ref,{speculative_mode:'off',speculative_draft_path:projector}),ref);
+});
+
+test('legacy DFlash gains the M-RoPE section for vision and preserves every tensor byte', async t => {
+  const {prepareDraft} = require('../../apps/windows-ui/hf/speculative/dflash.cjs');
+  const file = fixture(t)('draft', 'dflash', {'dflash.attention.key_length':128});
+  const {headerEnd,alignment} = metadata(file,true);
+  const payload = Buffer.from([1,2,3,4,5,6]);
+  fs.appendFileSync(file,Buffer.concat([Buffer.alloc((alignment-headerEnd%alignment)%alignment),payload]));
+  assert.equal(await prepareDraft(file,{hasMrope:true},null),file);
+  const prepared = await prepareDraft(file,{hasMrope:true},'picture','v1');
+  const layout = metadata(prepared,true), field = layout.fields.find(f => f.key === 'dflash.rope.dimension_sections');
+  const bytes = fs.readFileSync(prepared);
+  assert.deepEqual([...Array(4)].map((_,i) => bytes.readInt32LE(field.start+16+4*i)),[64,0,0,0]);
+  assert.deepEqual(bytes.subarray(Math.ceil(layout.headerEnd/alignment)*alignment),payload);
+  assert.equal(metadata(prepared).hasMrope,true);
+  assert.equal(await prepareDraft(prepared,{hasMrope:true},'picture','v1'),prepared);
+  assert.equal(metadata(file).hasMrope,undefined);
 });
 
 test('OCR and duplex speech models require their own matching input components', t => {

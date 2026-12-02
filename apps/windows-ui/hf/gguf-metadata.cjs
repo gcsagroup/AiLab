@@ -69,7 +69,7 @@ const qwenPleDimensions = new Set(['qwen4exp.embedding_length', 'qwen4exp.embedd
   'qwen4exp.ple.ngram_size', 'qwen4exp.ple.heads_per_ngram', 'qwen4exp.nextn_predict_layers']);
 function metadata(file, directory = false) {
   const stat = fs.statSync(file);
-  const stamp = stat.size + ':' + stat.mtimeMs;
+  const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
   if (!directory && cached.get(file)?.stamp === stamp) return cached.get(file).value;
   const fd = fs.openSync(file, 'r');
   let pos = 0,
@@ -149,6 +149,7 @@ function metadata(file, directory = false) {
           count = u64();
         if (key==='minimax-01.attention.recurrent_layers') meta[key]=true;
         if (key==='qwen4exp.ple.layers') meta[key]=count;
+        if (key.endsWith('.rope.dimension_sections') && [4,5].includes(elem) && count === 4) meta[key]=true;
         if (elem === 8 && count > 2000000) throw Error('GGUF 字符串表过大。');
         if (elem === 8) {
           if (key==='tokenizer.ggml.tokens') vocabulary={start:pos,count};
@@ -164,7 +165,7 @@ function metadata(file, directory = false) {
         } else if (widths[elem]) skip(widths[elem] * count);
         else throw Error('GGUF 元数据类型不受支持。');
       } else if (type === 7 && ['clip.has_gen_audio_encoder','clip.has_audio_encoder','clip.has_vision_encoder','tokenizer.ggml.normalizer.nfc','ailab.cpu_no_repack'].includes(key)) meta[key]=!!take(1)[0];
-      else if ((/\.(block_count|embedding_length|attention\.(head_count|head_count_kv|key_length|value_length))$/.test(key) || key.endsWith('.pooling_type') || key.endsWith('.context_length') || ['clip.audio.projection_dim','clip.vision.projection_dim'].includes(key) || key==='exaone-moe.expert_gating_func' || qwenPleDimensions.has(key) ||
+      else if ((/\.(block_count|nextn_predict_layers|embedding_length|attention\.(head_count|head_count_kv|key_length|value_length))$/.test(key) || key.endsWith('.pooling_type') || key.endsWith('.context_length') || ['clip.audio.projection_dim','clip.vision.projection_dim'].includes(key) || key==='exaone-moe.expert_gating_func' || qwenPleDimensions.has(key) ||
                 key==='general.alignment' || key==='split.count' || key==='gemma4.embedding_length_per_layer_input' || key==='minimax-01.block_count' || key==='minimax-01.full_attention_interval') && [0,1,2,3,4,5].includes(type)) {
         const size = widths[type], buf = take(size);
         meta[key] = type % 2 ? buf.readIntLE(0,size) : buf.readUIntLE(0,size);
@@ -199,6 +200,7 @@ function metadata(file, directory = false) {
     const iris = new Set();
     const anima = new Set();
     const minimaxLayers = new Map();
+    const inspectors = require('./speculative.cjs').weightInspectors(meta);
     let hasPleTable=false, legacyQ4=false, legacyGraniteShared=false, legacyCogQkv=false, splitVisionQ=false;
     let compactSavings=0;
     const compactText=!(meta['split.count']>1) && Object.hasOwn(compactProfiles,meta['general.architecture']) && compactProfiles[meta['general.architecture']];
@@ -210,6 +212,7 @@ function metadata(file, directory = false) {
       const name = str(true),
         dims = u32();
       if (!dims || dims > 5) throw Error('GGUF 张量维数无效。');
+      for (const inspector of inspectors) inspector.tensor?.(name);
       if (dims===2 && name==='per_layer_token_embd.weight') hasPleTable=true;
       if (meta['general.architecture']==='minimax-01') {
         const attention=/^blk\.(\d+)\.attn_(qkv|q|k|v|gate|norm_2)\.weight$/.exec(name);
@@ -369,7 +372,9 @@ function metadata(file, directory = false) {
     else if (!visual && zDenoiser.size === 4) component = 'z-image';
     else if (!visual && qwenEncoder.size === 3) component = 'qwen3_encoder';
     else if (!visual && fluxVae.size === 3) component = 'flux_vae';
-    const llama = arch === 'gptj' && tokenizer && !component && !visual && gptjProjections.size === 3
+    const features = Object.assign({}, ...inspectors.map(inspector => inspector.result()));
+    const llama = features.component === 'draft' ? features
+      : arch === 'gptj' && tokenizer && !component && !visual && gptjProjections.size === 3
       ? {kind:'text',pipeline:'llama-gptj'} : !component && !visual ? llamaModel(arch, meta, tokenizer, decisionHead, rankHead) : {};
     const declaredFamily = meta['audiocpp.model_spec.family'];
     const audioFamily = arch === 'audiocpp' || arch === declaredFamily ? declaredFamily : undefined;
@@ -388,6 +393,9 @@ function metadata(file, directory = false) {
     const cpuProfile=(compactSavings>0 || meta['ailab.cpu_no_repack']) && measuredCpuProfile(arch,stat.size,fd,pos);
     const value = {
       ...llama,
+      ...features,
+      ...(meta['split.count'] > 1 ? {splitCount:meta['split.count']} : {}),
+      ...(meta[sourceArch + '.rope.dimension_sections'] ? {hasMrope:true} : {}),
       ...(pleOnly ? {pleOnly:true} : {}),
       ...(hasPleTable ? {hasPleTable:true} : {}),
       ...((arch==='qwen4exp' && meta['qwen4exp.ple.layers']>0) ||

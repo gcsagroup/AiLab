@@ -20,6 +20,15 @@ function load(): PreviewState {
 }
 let state = load();
 function save() { localStorage.setItem(storageKey, JSON.stringify(state)); }
+export function rememberRecipeTask(task: Task): Task {
+  if (!state.projects.some(project => project.id === task.project_id)) throw missing();
+  const previous = state.tasks.find(item => item.id === task.id);
+  if (previous) return previous;
+  const next = {...state, tasks:[task, ...state.tasks]};
+  localStorage.setItem(storageKey, JSON.stringify(next));
+  state = next;
+  return task;
+}
 const page = (items: unknown[] = []) => ({ items, next_cursor: null });
 const unavailable = () => ({ error: { code: 'UI_PREVIEW_ONLY', message: '当前为 Windows UI 预览版，此功能尚未接入。可以浏览界面并保存任务草稿。' } });
 const missing = () => ({ error: { code: 'RESOURCE_NOT_FOUND', message: '此预览记录不存在。' } });

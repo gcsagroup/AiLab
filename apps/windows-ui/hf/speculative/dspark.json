@@ -1,0 +1,8 @@
+{
+  "id": "dspark",
+  "label": "DSpark",
+  "description": "并行生成草稿，再利用词元间的依赖提高命中机会，由主模型核验输出。",
+  "type": "draft-dspark",
+  "companion": true,
+  "order": 4
+}

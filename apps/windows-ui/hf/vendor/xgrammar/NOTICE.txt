@@ -1,0 +1,7 @@
+XGrammar, MLC AI and contributors. Apache License 2.0 (see LICENSE).
+Upstream: https://github.com/mlc-ai/xgrammar
+Distribution: @mlc-ai/web-xgrammar 0.1.27, lib/index.js, distributed
+unchanged as xgrammar.cjs so Node loads the published UMD build as CommonJS.
+The WebAssembly runtime is embedded in that file.
+npm tarball SHA-512 (base64):
+0WJvW3mjotHA2NeAfaWFE2pQkOgXH9xC2U4IQOJNcioLac0k6VjSbj14jBRprt89frnPzxLo280riaEb+ZQqbg==

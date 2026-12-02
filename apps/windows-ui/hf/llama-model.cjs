@@ -23,10 +23,11 @@ const decisionOnly = new Set([
   'vllm-d3', 'lfm2-d1', 'lfm2-d1-omni', 'lfm3-d1', 'lfm3-d1-omni', 'h2o-lightning',
   'openbmb-minicpm-ocr-jev',
 ]);
-const drafts = { eagle3: 'draft-eagle3', dflash: 'draft-dflash', 'gemma4-assistant': 'draft-mtp' };
+const drafts = { eagle3: 'draft-eagle3' };
 function llamaModel(arch, meta, tokenizer, hasDecisionHead, rankHead) {
   if (!models.has(arch) || meta['general.type'] === 'adapter') return {};
   if (Object.hasOwn(drafts, arch)) return { component: 'draft', specType: drafts[arch] };
+  if (['dflash','gemma4-assistant'].includes(arch)) return { component:'draft' };
   if (arch === 'wavtokenizer-dec') return { kind: 'audio', pipeline: 'llama-vocoder' };
   if (speech.has(arch) || meta['tokenizer.chat_template.tts']) return { component: 'speech-base' };
   if (!tokenizer) return {missingVocabulary:true};

@@ -41,6 +41,11 @@
 .performance-highlights dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .inference-performance summary { cursor: pointer; }
 .inference-performance .facts { margin-bottom: 0; }
+.speculation-performance { margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.speculation-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.speculation-heading h5 { margin: 0; font-size: inherit; }
+.speculation-performance > small { display: block; }
+.speculation-file { overflow-wrap: anywhere; }
 .cleanup-assets { list-style: none; padding: 0; max-height: 310px; overflow: auto; }
 .cleanup-assets li { padding: 14px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .cleanup-assets p { margin-top: 7px; }
@@ -185,3 +190,12 @@ progress { width: 100%; accent-color: var(--accent); }
 .runtime-directory code { display: block; overflow-wrap: anywhere; font-size: 12px; }
 .task-runtime { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 12px 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--soft); font-size: 13px; }
 .task-runtime [role="status"] { color: var(--muted); }
+.advanced-settings-toggle { display: inline-flex; align-items: center; gap: 3px; padding: 2px 0; border: 0; border-radius: 3px; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; }
+.advanced-settings-toggle:hover { color: var(--accent); }
+.advanced-settings-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.speculative-controls { display: grid; gap: 6px; margin-top: 8px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.speculative-controls > label { font-size: 12px; font-weight: 400; color: var(--muted); }
+.speculative-choice, .speculative-controls .speculative-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.speculative-choice select, .speculative-extra select { width: auto; max-width: 100%; }
+.speculative-choice small { flex: 1 1 14em; }
+.speculative-extra small { min-width: 0; overflow-wrap: anywhere; }

@@ -547,7 +547,7 @@ function LibraryView({ onLibraryChanged }: { onLibraryChanged: () => void }) {
     if (!materialKeys.current.has(work.id)) materialKeys.current.set(work.id, crypto.randomUUID());
     setBusy(true); setError('');
     try {
-      const material = await api<Material>('POST', `/works/${work.id}/materials`, {}, materialKeys.current.get(work.id));
+      const material = await api<Material>('POST', `/works/${work.id}/materials`, window.ailabHF ? {project_id:projectId} : {}, materialKeys.current.get(work.id));
       if (navigationVersion.current !== version) return;
       setMaterials(previous => [...previous.filter(item => item.id !== material.id), material]);
       await createTask('generate', { kind: 'video', material });
@@ -569,14 +569,15 @@ function LibraryView({ onLibraryChanged }: { onLibraryChanged: () => void }) {
     if (task.latest_attempt?.state === 'succeeded') return '查看结果';
     return '继续配置';
   }
-  const [deletePending, setDeletePending] = useState<{kind: 'task' | 'model' | 'download' | 'work'; id: string; name: string; registered?: boolean} | null>(null);
+  const [deletePending, setDeletePending] = useState<{kind: 'task' | 'model' | 'download' | 'work' | 'material'; id: string; name: string; registered?: boolean} | null>(null);
   const deleteDescriptions = {
       task: '删除任务列表中的记录。已保存的作品和运行产物会保留。',
       model: '删除模型及其本应用保存的模型文件。使用此模型的草稿将需要重新选择模型。',
       download: deletePending?.registered ? '删除下载记录，模型库中已登记的模型和文件会保留。' : '删除下载记录及已下载的文件和续传缓存。',
-      work: '删除作品列表中的记录，来源运行的产物会保留。',
+      work: '将永久删除作品、全部修订和来源运行的对应输出。已单独保存的素材和导出文件可继续使用。',
+      material: '将永久删除素材记录和应用内的素材文件。引用此素材的任务需要重新选择输入。',
     };
-  function deleteItem(kind: 'task' | 'model' | 'download' | 'work', id: string, name: string, registered = false) {
+  function deleteItem(kind: 'task' | 'model' | 'download' | 'work' | 'material', id: string, name: string, registered = false) {
     setDeletePending({kind, id, name, registered});
   }
   async function confirmDelete() {
@@ -589,8 +590,11 @@ function LibraryView({ onLibraryChanged }: { onLibraryChanged: () => void }) {
     }
     setBusy(true); setError('');
     try {
-      const paths = {task:'tasks', model:'models', download:'model-downloads', work:'works'};
-      await api('DELETE', '/' + paths[kind] + '/' + encodeURIComponent(id) + '?project_id=' + encodeURIComponent(projectId));
+      const paths = {task:'tasks', model:'models', download:'model-downloads', work:'works', material:'materials'};
+      const receipt = await api<{deleted?:boolean}>('DELETE', '/' + paths[kind] + '/' + encodeURIComponent(id) + '?project_id=' + encodeURIComponent(projectId));
+      if ((kind === 'work' || kind === 'material') && receipt?.deleted !== true) throw Error('未收到删除完成回执，请刷新后核实。');
+      if (kind === 'work') setWorks(previous => previous.filter(item => item.id !== id));
+      if (kind === 'material') setMaterials(previous => previous.filter(item => item.id !== id));
       if (kind === 'model') setModels(previous => previous.filter(item => item.id !== id));
       setDeletePending(null);
       reload();
@@ -639,7 +643,7 @@ function LibraryView({ onLibraryChanged }: { onLibraryChanged: () => void }) {
   function labContent() { return <><div className="page-heading"><div><h1>模型实验室</h1><p>先确定评测标准，再比较基线与训练或量化产物。</p></div><Button primary onClick={() => setModal('evaluation-plan')}>冻结评测方案</Button></div><section className="workspace-panel lab-evaluation"><div className="section-title"><h2>文本质量评测</h2><Button disabled={(!adapters.length && !models.some(canEvaluateModel)) || !evaluationPlans.length} onClick={() => setEvaluationStart({})}>新建独立评测</Button></div><p className="muted">训练前冻结问题和规则，并在训练配置中绑定。已有适配器可以做事后对照，事后对照不能用于候选准入。量化模型固定比较原权重与转换产物，首次评测时绑定准入方案，其他方案只作对照。</p>{evaluationPlans.length ? <div className="resource-grid">{evaluationPlans.map(plan => <PlanSummary key={plan.id} plan={plan} />)}</div> : <Empty title="先准备一份固定评测方案">包含业务、格式、回归和行为四类独立问题；每类都需达到预定通过率。</Empty>}</section><section className="recent-section"><h2>评测任务</h2>{taskRows(tasks.filter(item => item.operation === 'evaluate'))}</section><section className="workspace-panel lab-evaluation"><div className="section-title"><h2>量化与格式转换</h2><div className="card-actions"><Button onClick={() => setModal('conversion')}>新建量化实验</Button><Button onClick={() => setModal('format-conversion')}>新建格式转换</Button></div></div><p className="muted">Qwen2.5-0.5B 支持 MLX 4-bit 量化，以及 Core ML、ONNX、TorchScript 的固定形状 CPU 转换。输出作为实验模型保存。</p>{taskRows(tasks.filter(item => ['quantize', 'convert'].includes(item.operation)))}</section><div className="lab-grid">{([{ operation: 'merge', title: '模型合并', text: '将 LoRA 按比例融合到原始基座，生成独立权重并重新加载核对。' }, { operation: 'distill', title: '离线蒸馏', text: '本地教师生成回答，学生实际训练并融合为独立模型。' }] as const).map(item => <section className="lab-card" key={item.title}><FlaskConical size={22} /><h2>{item.title}</h2><p>{item.text}</p><Button onClick={() => setModal(item.operation)}>新建{item.operation === 'merge' ? '合并' : '蒸馏'}实验</Button></section>)}</div><section className="recent-section"><h2>合并与蒸馏任务</h2>{taskRows(tasks.filter(item => ['merge', 'distill'].includes(item.operation)))}</section></>; }
   function assetsContent() {
     return <div className="assets-page">
-      <div className="page-heading"><div><h1>作品与素材</h1><p>保存有价值的结果，查看生成配方，或作为下一项任务的素材。</p></div><Button disabled={!projectId} onClick={() => setModal('material')}><Plus size={16} />导入图片素材</Button></div>
+      <div className="page-heading"><div><h1>作品与素材</h1><p>保存有价值的结果，查看生成配方，或作为下一项任务的素材。</p></div><Button disabled={!projectId} onClick={() => setModal('material')}><Plus size={16} />{window.ailabHF ? '导入素材' : '导入图片素材'}</Button></div>
       {works.length ? <div className="works-grid">{works.map(work => <article className="work-card" key={work.id}>
         <div className="section-title"><h2>{work.name || '模型输出'}</h2><Badge>已保存</Badge></div>
         {work.artifact_id && work.media_type && ['image/png', 'video/mp4', 'audio/wav'].includes(work.media_type) ? <MediaPreview artifact={{ id: work.artifact_id, media_type: work.media_type }} name={work.name || '已保存作品'} /> : <p className="work-text">{work.text || work.content || '文件产物已保存'}</p>}
@@ -652,7 +656,16 @@ function LibraryView({ onLibraryChanged }: { onLibraryChanged: () => void }) {
         <div className="card-actions">{window.ailabHF && <Button disabled={busy} onClick={() => void deleteItem('work', work.id, work.name || '模型输出')}>删除作品</Button>}{(!work.kind || ['text', 'video', 'audio'].includes(work.kind)) && <Button onClick={event => { event.currentTarget.focus({ preventScroll: true }); setRevisingWork(work); }}>{work.kind === 'video' ? '字幕修订' : work.kind === 'audio' ? '配音文案修订' : '文字修订'}{work.current_revision_id ? ' · 已有修订' : ''}</Button>}<Button onClick={() => setExporting({ object: { type: 'work', id: work.id, name: work.name || '作品' } })}>导出原作品</Button>{work.kind === 'image' && <Button busy={busy} onClick={() => void useImageWork(work)}>用作视频输入<ChevronRight size={14} /></Button>}</div>
       </article>)}</div> : <Empty title="还没有保存的作品">完成一次运行后，在结果页点击“保存作品”。每份作品保留原模型、输入和运行配置。</Empty>}
       <section className="recent-section"><div className="section-title"><h2>输入素材</h2><Badge>{materials.length} 项</Badge></div>
-        {materials.length ? <div className="resource-grid">{materials.map(material => <article className="resource-card" key={material.id}><div><h3>{material.name}</h3><p>PNG · {material.width}×{material.height} · {readableSize(material.total_bytes)}</p></div><small>{material.source_work_id ? '来自已保存的图片作品，来源已保留' : '本机导入的独立素材版本'}</small><Button busy={busy} onClick={() => void createTask('generate', { kind: 'video', material })}>用于视频任务</Button></article>)}</div> : <p className="muted">导入 PNG，或把已保存的图片作品用作视频输入，素材版本会保存在这里。</p>}
+        {materials.length ? <div className="resource-grid">{materials.map(material => {
+          const audio = material.kind === 'audio' || material.media_type === 'audio/wav';
+          const model = window.ailabHF && audio ? models.find(item => item.execution_available && ['audiocpp-asr', 'audiocpp-vad', 'firered-vad', 'llama-hibiki'].includes(item.pipeline || '')) : undefined;
+          return <article className="resource-card" key={material.id}>
+            <div><h3>{material.name}</h3><p>{audio ? 'WAV' : 'PNG'}{!audio && material.width && material.height ? ` · ${material.width}×${material.height}` : ''} · {readableSize(material.total_bytes)}</p></div>
+            <small>{material.source_work_id ? '来自已保存的图片作品' : '本机导入的独立素材版本'}</small>
+            <div className="card-actions"><Button busy={busy} onClick={() => void createTask('generate', { kind: audio ? 'audio' : 'video', model, material })}>{audio ? '用于音频任务' : '用于视频任务'}</Button>
+              {window.ailabHF && <Button disabled={busy} onClick={() => deleteItem('material', material.id, material.name)}>删除素材</Button>}</div>
+          </article>;
+        })}</div> : <p className="muted">{window.ailabHF ? '可导入 PNG 图片或 WAV 音频，也可以从图片作品创建首帧素材。' : '导入 PNG，或把已保存的图片作品用作视频输入。'}</p>}
       </section>
     </div>;
   }

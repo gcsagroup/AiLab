@@ -14,7 +14,8 @@ function modelLoadingLabel(plan: ImportPlan): string | null {
 }
 
 export default function ImportDialog({ kind, projectId, onClose, onImported }: { kind: ImportKind; projectId: string; onClose: () => void; onImported: () => void }) {
-  const label = kind === 'model' ? '模型' : kind === 'material' ? '图片素材' : '数据集';
+  const pickerAvailable = canPickFile() || (kind === 'material' && !!window.ailabHF?.pickAssetPath);
+  const label = kind === 'model' ? '模型' : kind === 'material' ? (window.ailabHF ? '素材' : '图片素材') : '数据集';
   const endpoint = kind === 'model' ? 'models' : kind === 'material' ? 'materials' : 'datasets';
   const [selection, setSelection] = useState<ImportSelection>({ path: '' });
   const [name, setName] = useState('');
@@ -42,7 +43,7 @@ export default function ImportDialog({ kind, projectId, onClose, onImported }: {
   async function choose() {
     const isCurrent = capture();
     try {
-      const result = await pickImport(kind);
+      const result = await (kind === 'material' && window.ailabHF?.pickAssetPath ? window.ailabHF.pickAssetPath('material') : pickImport(kind));
       if (isCurrent() && result) { setSelection(result); setPlan(null); setError(''); }
     } catch (e) { if (isCurrent()) setError(errorMessage(e)); }
   }
@@ -75,7 +76,7 @@ export default function ImportDialog({ kind, projectId, onClose, onImported }: {
     <p className="muted">{kind === 'model' ? '选择完整模型文件夹。语言模型需有权重、配置和分词器；媒体模型需为已准备的固定组合，先检查格式与完整性。' : kind === 'material' ? (window.ailabHF ? '选择非隔行的 8-bit RGB/RGBA PNG 或 PCM WAV，最多 32 MiB。素材可用于对应模型的本机试用。' : '选择 PNG 静态图片，支持非隔行的 8-bit RGB/RGBA，最多 32 MiB。检查后作为视频的独立输入素材保存。') : kind === 'image-dataset' ? '选择同时包含 dataset.json 和 1—8 张 512×512 RGB PNG 的目录。每张图需有描述、来源说明和摘要；只复制清单引用的文件。' : '选择 JSONL 数据文件，检查样本结构后保存为独立数据版本。'}原文件会保留。</p>
     <div className="form-stack">
       <label>名称（可选）<input disabled={busy} value={name} onChange={e => { setName(e.target.value); setPlan(null); }} placeholder={`沿用${label}文件名`} /></label>
-      <div className="field"><label htmlFor={`${id}-path`}>{label}位置</label><div className="input-action"><input id={`${id}-path`} aria-label={`${label}文件路径`} aria-invalid={fileInvalid} aria-describedby={fileErrors} disabled={busy} readOnly={canPickFile()} value={selection.path} onChange={e => { setSelection({ path: e.target.value }); setPlan(null); }} placeholder={canPickFile() ? '点击选择本机文件' : '输入开发环境已授权目录内的绝对路径'} />{canPickFile() && <Button aria-label={`选择${label}文件`} aria-describedby={fileErrors} onClick={choose} disabled={busy}><FolderOpen size={16} />选择</Button>}</div></div>
+      <div className="field"><label htmlFor={`${id}-path`}>{label}位置</label><div className="input-action"><input id={`${id}-path`} aria-label={`${label}文件路径`} aria-invalid={fileInvalid} aria-describedby={fileErrors} disabled={busy} readOnly={pickerAvailable} value={selection.path} onChange={e => { setSelection({ path: e.target.value }); setPlan(null); }} placeholder={pickerAvailable ? '点击选择本机文件' : '输入开发环境已授权目录内的绝对路径'} />{pickerAvailable && <Button aria-label={`选择${label}文件`} aria-describedby={fileErrors} onClick={choose} disabled={busy}><FolderOpen size={16} />选择</Button>}</div></div>
       <Button primary onClick={event => void inspect(event.currentTarget)} aria-busy={busy} aria-disabled={busy || !selection.path.trim() || Boolean(plan && importKey.current)} disabled={!selection.path.trim()}><FileCheck2 size={16} />{busy ? '正在处理…' : `${plan ? '重新检查' : '检查'}${label}`}</Button>
       {plan && <section ref={review} tabIndex={-1} className="review-box" aria-label="导入检查结果"><h3>导入检查</h3><dl className="facts"><div><dt>名称</dt><dd>{String(plan.name || name || label)}</dd></div><div><dt>{kind === 'model' ? '模型格式' : '数据结构'}</dt><dd>{String(plan.detected_format || plan.format || plan.schema || '已检查')}</dd></div>{plan.file_count !== undefined && <div><dt>文件数</dt><dd>{plan.file_count}</dd></div>}{plan.total_bytes !== undefined && <div><dt>占用空间</dt><dd>{readableSize(plan.total_bytes)}</dd></div>}{plan.sample_count !== undefined && <div><dt>样本数</dt><dd>{plan.sample_count}</dd></div>}</dl>
         {kind === 'model' && modelBoundaryKnown && <ModelExecutionNotice loadingLabel={loadingLabel!} />}

@@ -2,6 +2,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { metadata } = require('./gguf-metadata.cjs');
+const { draftRole, isDraftRole } = require('./speculative.cjs');
 
 const audioAssets = {
   sanotts: { voice_config: 'config.json' },
@@ -78,14 +79,19 @@ function bundle(files) {
     ({ info }) => info.kind || ['h3-image', 'h3-video', 'z-image', 'speech-base', 'ocr-base'].includes(info.component),
   );
   if (primary.length !== 1) return null;
-  const { file, info } = primary[0];
+  const { file } = primary[0];
+  let info = primary[0].info;
+  if (info.kind === 'text' && Object.values(shards).some(shard => metadata(shard).hasMtp))
+    info = {...info, hasMtp:true};
   if (info.requiresPleTable && !info.hasPleTable && !table &&
       !Object.values(shards).some(shard=>metadata(shard).hasPleTable))
     throw Error('这份主模型需要配套的 PLE 词嵌入查找表。请选择包含主权重和查找表的发布目录。');
   const extra = {},
     extraInfo = {};
+  const multipleHeads = entries.filter(e => e.info.component === 'draft').length > 1;
   for (const item of entries.filter((e) => e.file !== file)) {
-    const role = item.info.motion ? 'motion' : item.info.component;
+    const role = multipleHeads && item.info.component === 'draft' ? draftRole(item.info.specType) || 'draft'
+      : item.info.motion ? 'motion' : item.info.component;
     if (!role || Object.hasOwn(extra, role)) return null;
     extra[role] = item.file;
     extraInfo[role] = item.info;
@@ -94,11 +100,11 @@ function bundle(files) {
   const projector = extraInfo.projector;
   if (info.modelWidth && projector?.projectionWidth && info.modelWidth !== projector.projectionWidth) return null;
   if (info.component === 'ocr-base' || ['deepseekocr','deepseekocr2'].includes(projector?.projectorType)) {
-    if (info.component !== 'ocr-base' || roles !== 'projector' || !projector.acceptsImage ||
+    if (info.component !== 'ocr-base' || Object.keys(extra).filter(role => !isDraftRole(role)).join(',') !== 'projector' || !projector.acceptsImage ||
         !['deepseekocr','deepseekocr2'].includes(projector.projectorType)) return null;
     if (/deepseek[-_ ]?ocr[-_ ]?2/i.test(info.name) && projector.projectorType !== 'deepseekocr2') return null;
     if (/deepseek[-_ ]?ocr(?:$|[-_ ](?:base|q\d))/i.test(info.name) && projector.projectorType !== 'deepseekocr') return null;
-    return {file, extra:{...extra,...shards}, info:{...info,kind:'text',pipeline:'llama-ocr',multimodal:true,acceptsImage:true}};
+    return {file, extra:{...extra,...shards}, info:{...info,kind:'text',pipeline:'llama-ocr',multimodal:true,acceptsImage:true,specType:extraInfo.draft?.specType}};
   }
   if (info.arch === 'moshi' || projector?.projectorType === 'moshi') {
     if (info.arch !== 'moshi' || roles !== 'projector' || projector?.projectorType !== 'moshi' ||
@@ -122,9 +128,9 @@ function bundle(files) {
   if (
     info.kind === 'text' &&
     roles &&
-    Object.keys(extra).every((role) => ['projector', 'draft'].includes(role))
+    Object.keys(extra).every((role) => role === 'projector' || isDraftRole(role))
   ) {
-    if (extra.draft && info.pipeline && !['llama-chat'].includes(info.pipeline)) return null;
+    if (Object.keys(extra).some(isDraftRole) && info.pipeline && !['llama-chat','llama-gptj'].includes(info.pipeline)) return null;
     if (extra.projector) {
       const type = extraInfo.projector.projectorType;
       if ((type==='cogvlm') !== (info.arch==='cogvlm')) return null;
@@ -160,7 +166,7 @@ function localExtras(row) {
       extra[role] = match[1] + '-' + role.slice(6) + '-of-' + match[2] + '.gguf';
       continue;
     }
-    if (!roles.has(role) && !Object.hasOwn(assetPaths, role) && !require('./generation-packages.cjs').componentName(role)) throw Error('模型组件记录无效。');
+    if (!roles.has(role) && !isDraftRole(role) && !Object.hasOwn(assetPaths, role) && !require('./generation-packages.cjs').componentName(role)) throw Error('模型组件记录无效。');
     extra[role] = componentPath(path.dirname(row.path), role);
   }
   if (row.motion_digest) extra.motion = path.join(path.dirname(row.path), 'motion.gguf');

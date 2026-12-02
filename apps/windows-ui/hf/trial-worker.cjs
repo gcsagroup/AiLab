@@ -5,6 +5,9 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { metadata } = require('./gguf-metadata.cjs');
 const { inputModel, useService, runService } = require('./llama-service.cjs');
+const { parseOutputTemplate } = require('./output-template.mjs');
+const { checkStructuredModel } = require('./structured-output.cjs');
+const { DEFAULT_SPECULATIVE_MODE, catalog, runtimePlan, validateMode, usesCustomDraft } = require('./speculative.cjs');
 const { materialPrompt, componentPath } = require('./gguf-bundle.cjs');
 const { audioDeviceArgs, audioDevices, diffusionDevices, gpuBackend, deviceExecutable, textExecutable, logicalProcessors, trialThreads } = require('./trial-devices.cjs');
 const { audioEngine, diffusionEngine } = require('./generation-runtime.cjs');
@@ -93,29 +96,29 @@ function invoke(exe, args, { cwd = path.dirname(exe), input, signal, onLine = ()
     });
   });
 }
+async function withGptjLayout(file, inspect, signal, resident, run) {
+  if (resident?.gptj) return run(resident.gptj);
+  const root = resident ? await resident.directory() : engineTempDirectory('text');
+  const dir = await fsp.mkdtemp(path.join(root,'ailab-gptj-'));
+  try {
+    const space = await fsp.statfs(dir);
+    if (!inspect && space.bavail*space.bsize < (await fsp.stat(file)).size+64*1024**2)
+      throw Error('GPT-J 量化行转换所需的临时磁盘空间不足。');
+    await linkWeight(file,path.join(dir,'weights.gguf'));
+    await invoke(bins.text,[],{cwd:dir,signal,input:{action:'prepare-gptj-layout',vocabulary_only:inspect}});
+    const prepared = path.join(dir,'layout.gguf');
+    if (resident) resident.gptj = prepared;
+    return await run(prepared);
+  } finally { if (!resident) await fsp.rm(dir,{recursive:true,force:true}); }
+}
 async function textWorker(input, signal, event = () => {}, resident) {
+  if (['inspect', 'generate'].includes(input.action) && input.runtime?.system_prompt?.trim())
+    input = {...input, prompt: input.runtime.system_prompt + '\n\n' + input.prompt};
   if (input.model && typeof input.prompt==='string' && metadata(input.model).normalizeNfc)
     input={...input,prompt:input.prompt.normalize('NFC')};
-  if (resident && input.runtime?.pipeline==='llama-gptj') {
-    const dir=await resident.directory();
-    if (!resident.gptj) {
-      await linkWeight(input.model,path.join(dir,'weights.gguf'));
-      await invoke(bins.text,[],{cwd:dir,signal,input:{action:'prepare-gptj-layout',vocabulary_only:false}});
-      resident.gptj=path.join(dir,'layout.gguf');
-    }
-    input={...input,model:resident.gptj};
-  } else if (['inspect','generate'].includes(input.action) && input.runtime?.pipeline === 'llama-gptj') {
-    const dir=await fsp.mkdtemp(path.join(engineTempDirectory('text'),'ailab-gptj-'));
-    try {
-      const inspect=input.action==='inspect';
-      const space=await fsp.statfs(dir);
-      if (!inspect && space.bavail*space.bsize < (await fsp.stat(input.model)).size+64*1024**2)
-        throw Error('GPT-J 量化行转换所需的临时磁盘空间不足。');
-      await linkWeight(input.model,path.join(dir,'weights.gguf'));
-      await invoke(bins.text,[],{cwd:dir,signal,input:{action:'prepare-gptj-layout',vocabulary_only:inspect}});
-      return await nativeTextWorker({...input,model:path.join(dir,'layout.gguf')},signal,event);
-    } finally { await fsp.rm(dir,{recursive:true,force:true}); }
-  }
+  if (input.runtime?.pipeline==='llama-gptj' && (resident || ['inspect','generate'].includes(input.action)))
+    return withGptjLayout(input.model,!resident && input.action==='inspect',signal,resident,
+      model=>nativeTextWorker({...input,model},signal,event,undefined,undefined,resident));
   return nativeTextWorker(input,signal,event,undefined,undefined,resident);
 }
 async function nativeTextWorker(input, signal, event, executable, onLog, resident) {
@@ -216,6 +219,14 @@ function parameters(draft, info, loading=false) {
 
 function modelParameters(draft, info, loading) {
   const r = { ...draft.runtime };
+  if (r.prefix_cache !== undefined && typeof r.prefix_cache !== 'boolean') throw Error('前缀缓存需要选择开启或关闭。');
+  if (r.prefix_cache && draft.kind !== 'text') throw Error('前缀缓存仅适用于语言生成任务。');
+  if (r.structured_output && draft.kind !== 'text') throw Error('结构化输出仅支持文本生成。');
+  delete r.speculative_effective;
+  delete r.speculative_fallback;
+  delete r.speculative_active;
+  delete r.speculative_weights_stamp;
+  if (!usesCustomDraft(r.speculative_mode)) delete r.speculative_draft_path;
   r.device_id ??= 'cpu';
   if (r.device_id !== 'cpu') gpuBackend(r.device_id);
   delete r.audio_device_index;
@@ -239,6 +250,13 @@ function modelParameters(draft, info, loading) {
       ...(draft.kind==='video'?{frames:r.frames ?? 5,fps:r.fps ?? 8,inference_width:160,inference_height:96}:{size:r.size})};
   }
   if (draft.kind === 'text') {
+    if (r.structured_output != null && typeof r.structured_output !== 'boolean') throw Error('约束解码设置无效。');
+    if (r.structured_output) parseOutputTemplate(r.output_template);
+    else { delete r.structured_output; delete r.output_template; }
+    if (r.system_prompt != null && typeof r.system_prompt !== 'string') throw Error('系统提示词需要是文本。');
+    if (!r.system_prompt?.trim()) delete r.system_prompt;
+    r.speculative_mode ??= DEFAULT_SPECULATIVE_MODE;
+    validateMode(r.speculative_mode);
     if (info.pipeline==='llama-gptj' || customGraphs.has(info.pipeline)) r.pipeline=info.pipeline;
     else if (r.pipeline==='llama-gptj' || customGraphs.has(r.pipeline)) delete r.pipeline;
     Object.assign(r, {
@@ -266,6 +284,7 @@ function modelParameters(draft, info, loading) {
       (!info.thinking && r.thinking !== 'default')
     )
       throw Error('所选模型模板不支持此思考模式。');
+    if (r.structured_output && info.thinking) r.thinking = 'disabled';
     if (
       typeof r.stream !== 'boolean' ||
       !Array.isArray(r.stop) ||
@@ -480,15 +499,36 @@ async function render(job, model, material, out, signal, event, extra = {}, deci
         output=>invoke(bins.text,[],{signal,input:{action:'prepare-zaya-layout',cpu_only:true,model:source,output}}));
     }
     const info={...inputModel(metadata(model),material ? materialPrompt(input).prompt : input.prompt)};
+    if (shards.some(file => metadata(file).hasMtp)) info.hasMtp = true;
     if (r.pipeline==='llama-tts') info.pipeline=r.pipeline;
+    checkStructuredModel(info, material, r, extra);
     if (material && info.arch==='cogvlm' && extra.projector && metadata(extra.projector).legacyCogProjector) {
       const projector=await require('./cogvlm-layout.cjs').preparedCog(extra.projector,r.model_manifest_digest,signal,'projector');
       extra={...extra,projector};
     }
     if (extra.draft) info.specType=metadata(extra.draft).specType;
-    if (useService(info,extra,material,r) && !(info.legacyCogChat && material && r.device_id==='cpu'))
-      return runService({exe:service,env:environment(service),file:model,info,r,extra,media:material,decisionMedia,
-        prompt:material ? materialPrompt(input).prompt : input.prompt,out,signal,event,resident,preload});
+    const plan = runtimePlan(r, info, extra, material);
+    if (kind === 'text') r.speculative_effective = plan.id;
+    const serve = (file = model) => runService({exe:service,env:environment(service),file,info,r,extra,media:material,decisionMedia,
+      prompt:material ? materialPrompt(input).prompt : input.prompt,out,signal,event,resident,preload});
+    while (useService(info,extra,material,r) && !(info.legacyCogChat && material && r.device_id==='cpu')) {
+      try {
+        // Both native and server inference consume GPT-J's normalized Phi-2 graph.
+        return info.pipeline === 'llama-gptj' ? await withGptjLayout(model,false,signal,resident,serve) : await serve();
+      }
+      catch (error) {
+        signal?.throwIfAborted();
+        if (!error.speculativeStartup || !r.speculative_effective || r.speculative_effective === 'off') throw error;
+        if (r.speculative_mode !== 'auto')
+          throw Error('引擎无法启用 ' + plan.id + '。' + error.message, {cause:error});
+        // Only startup failures are retried. A response that has begun is never replayed.
+        const next = r.speculative_effective !== 'ngram' && catalog.some(plugin => plugin.id === 'ngram') ? 'ngram' : 'off';
+        r.speculative_fallback = '引擎未能启用 ' + plan.id + '，已切换到' + (next === 'off' ? '常规解码。' : ' n-gram。');
+        r.speculative_effective = next;
+        event('execution_parameters', {speculative_effective:next, speculative_fallback:r.speculative_fallback});
+      }
+    }
+    if (kind === 'text' && !preload) event('execution_parameters', {speculative_active:'off'});
     if (info.nativeThinkPrefill && r.thinking !== 'disabled')
       event('execution_parameters', { reasoning_prefilled: true });
   }

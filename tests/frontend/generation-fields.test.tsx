@@ -27,6 +27,158 @@ it('旧草稿显示固定默认值，展示不写入草稿，超限和思考模�
   expect(change).not.toHaveBeenCalled();
 });
 
+it('在系统提示词前切换任务前缀缓存，保留当前提示词', () => {
+  const onChange = vi.fn();
+  const runtime = {...original, system_prompt:'按时间排序'};
+  const {rerender} = render(<GenerationFields speculative runtime={runtime} onChange={onChange} />);
+  fireEvent.click(screen.getByRole('button', {name:'高级设置'}));
+  const cache = screen.getByRole('combobox', {name:'前缀缓存'}) as HTMLSelectElement;
+  expect(cache.compareDocumentPosition(screen.getByLabelText('系统提示词')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(Array.from(cache.options, option => option.text)).toEqual(['关闭', '开启']);
+  expect(cache.value).toBe('off');
+  fireEvent.change(cache, {target:{value:'on'}});
+  expect(onChange).toHaveBeenCalledWith({...runtime, prefix_cache:true});
+  rerender(<GenerationFields speculative runtime={{...runtime, prefix_cache:true}} onChange={onChange} />);
+  expect(cache.value).toBe('on');
+  fireEvent.change(cache, {target:{value:'off'}});
+  expect(onChange).toHaveBeenLastCalledWith({...runtime, prefix_cache:false});
+  rerender(<GenerationFields speculative disabled runtime={{...runtime, prefix_cache:false}} onChange={onChange} />);
+  expect(cache.value).toBe('off');
+  expect(cache.disabled).toBe(true);
+});
+
+it('高级设置保存 n-gram 组合、显示缺失权重并可切回关闭', async () => {
+  const user = userEvent.setup();
+  const change = vi.fn();
+  const view = (mode?: string, disabled = false) => <GenerationFields speculative disabled={disabled}
+    runtime={{...original,speculative_mode:mode}} unavailable={{mtp:'此模型缺少预测头。'}} onChange={change} />;
+  const {rerender} = render(view());
+  const toggle = screen.getByRole('button',{name:'高级设置',exact:true});
+  const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(panel.hidden).toBe(true);
+  toggle.focus();
+  await user.keyboard('{Enter}');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(panel.hidden).toBe(false);
+  expect((screen.getByLabelText('投机解码') as HTMLSelectElement).value).toBe('off');
+  expect(screen.getByRole('option',{name:/MTP.*不可用/}).matches(':disabled')).toBe(true);
+  await user.selectOptions(screen.getByLabelText('投机解码'),'ngram+');
+  expect(change.mock.lastCall?.[0].speculative_mode).toBe('ngram+dflash');
+  rerender(view('ngram+dflash'));
+  await user.selectOptions(screen.getByLabelText('组合方式'),'dspark');
+  expect(change.mock.lastCall?.[0].speculative_mode).toBe('ngram+dspark');
+  await user.selectOptions(screen.getByLabelText('组合方式'),'custom');
+  expect(change.mock.lastCall?.[0].speculative_mode).toBe('ngram+custom');
+  rerender(view('ngram+dspark',true));
+  expect(screen.getByLabelText('组合方式').matches(':disabled')).toBe(true);
+  rerender(view('ngram+dspark'));
+  await user.selectOptions(screen.getByLabelText('投机解码'),'off');
+  expect(change.mock.lastCall?.[0].speculative_mode).toBe('off');
+  await user.click(toggle);
+  expect(panel.hidden).toBe(true);
+  expect(toggle.textContent).toBe('高级设置');
+});
+
+it('投机解码下方可以启用结构化输出、编辑模板并恢复草稿', async () => {
+  const user = userEvent.setup(), change = vi.fn();
+  const fields = (runtime: Runtime) => <GenerationFields speculative supportsThinking runtime={runtime} onChange={change} />;
+  const initial: Runtime = { ...original, thinking: 'enabled' };
+  const { rerender } = render(fields(initial));
+  await user.click(screen.getByRole('button', {name:'高级设置'}));
+  const mode = screen.getByLabelText('约束解码');
+  expect(screen.getByLabelText('投机解码').compareDocumentPosition(mode) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByLabelText('JSON 输出模板')).toBeNull();
+  await user.selectOptions(mode, 'json');
+  rerender(fields(change.mock.lastCall![0]));
+  const template = screen.getByLabelText('JSON 输出模板') as HTMLTextAreaElement;
+  expect(JSON.parse(template.value)).toHaveProperty('摘要');
+  expect((screen.getByLabelText('思考模式') as HTMLSelectElement).value).toBe('disabled');
+  fireEvent.change(template, {target:{value:'{'}});
+  rerender(fields(change.mock.lastCall![0]));
+  expect(template.getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByRole('alert').textContent).toContain('JSON');
+  fireEvent.change(template, {target:{value:'{"答案":""}'}});
+  rerender(fields(change.mock.lastCall![0]));
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.selectOptions(mode, 'off');
+  rerender(fields(change.mock.lastCall![0]));
+  expect((screen.getByLabelText('思考模式') as HTMLSelectElement).value).toBe('enabled');
+  await user.selectOptions(mode, 'json');
+  rerender(fields(change.mock.lastCall![0]));
+  expect((screen.getByLabelText('JSON 输出模板') as HTMLTextAreaElement).value).toBe('{"答案":""}');
+});
+
+it('系统提示词位于投机解码上方，保存多行草稿，切换策略时保留，也可清空', async () => {
+  const user = userEvent.setup();
+  const change = vi.fn();
+  const fields = (runtime: Runtime, disabled = false) =>
+    <GenerationFields speculative runtime={runtime} disabled={disabled} onChange={change} />;
+  const { rerender } = render(fields(original));
+  await user.click(screen.getByRole('button', { name: '高级设置' }));
+  const prompt = screen.getByRole('textbox', { name: '系统提示词' }) as HTMLTextAreaElement;
+  const mode = screen.getByLabelText('投机解码');
+  expect(prompt.value).toBe('');
+  expect(prompt.compareDocumentPosition(mode) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const system = '按以下格式回答。\n  保留缩进';
+  fireEvent.change(prompt, { target: { value: system } });
+  expect(change.mock.lastCall?.[0]).toEqual({ ...original, system_prompt: system });
+  rerender(fields(change.mock.lastCall![0]));
+  await user.selectOptions(mode, 'ngram');
+  const saved = change.mock.lastCall![0];
+  expect(saved).toMatchObject({ system_prompt: system, speculative_mode: 'ngram' });
+  rerender(fields(saved, true));
+  expect(prompt.disabled).toBe(true);
+  expect(prompt.value).toBe(system);
+  rerender(fields(saved));
+  await user.clear(prompt);
+  expect(change.mock.lastCall?.[0].system_prompt).toBeUndefined();
+});
+
+it('自定义使用所选本机 GGUF，恢复草稿时显示文件名，更换后更新运行设置', async () => {
+  const user = userEvent.setup(), change = vi.fn();
+  const filePath = vi.fn((file:File) => 'C:/drafts/' + file.name);
+  vi.stubGlobal('ailabHF',{filePath});
+  const view = (mode: string, path?: string) => <GenerationFields speculative runtime={{...original,
+    speculative_mode:mode,speculative_draft_path:path}} onChange={change}/>;
+  const {rerender} = render(view('auto'));
+  await user.click(screen.getByText('高级设置'));
+  await user.selectOptions(screen.getByLabelText('投机解码'),'custom');
+  expect(change.mock.lastCall?.[0].speculative_mode).toBe('custom');
+  rerender(view('custom'));
+  await user.upload(screen.getByLabelText('选择预测头或草稿模型'),new File(['GGUF'],'head.gguf'));
+  expect(change.mock.lastCall?.[0]).toMatchObject({speculative_mode:'custom',speculative_draft_path:'C:/drafts/head.gguf'});
+  rerender(view('custom','C:/drafts/head.gguf'));
+  expect(screen.getByTitle('C:/drafts/head.gguf').textContent).toBe('head.gguf');
+  await user.upload(screen.getByLabelText('选择预测头或草稿模型'),new File(['GGUF'],'small.gguf'));
+  expect(change.mock.lastCall?.[0].speculative_draft_path).toBe('C:/drafts/small.gguf');
+  await user.selectOptions(screen.getByLabelText('投机解码'),'off');
+  expect(change.mock.lastCall?.[0].speculative_draft_path).toBeUndefined();
+});
+
+it('没有配套预测头时仍可组合 n-gram 与自选 GGUF，切换两种自定义模式保留文件', async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal('ailabHF',{filePath:(file: File) => 'C:/drafts/' + file.name});
+  function Form() {
+    const [runtime, setRuntime] = useState(original);
+    return <GenerationFields speculative runtime={runtime} onChange={setRuntime}
+      unavailable={{mtp:'缺少权重',dflash:'缺少权重',dspark:'缺少权重'}} />;
+  }
+  render(<Form />);
+  await user.click(screen.getByRole('button',{name:'高级设置'}));
+  const strategy = screen.getByLabelText('投机解码') as HTMLSelectElement;
+  await user.selectOptions(strategy,'ngram+');
+  expect((screen.getByLabelText('组合方式') as HTMLSelectElement).value).toBe('custom');
+  await user.upload(screen.getByLabelText('选择预测头或草稿模型'),new File(['GGUF'],'my-head.gguf'));
+  expect(strategy.value).toBe('ngram+');
+  expect(screen.getByTitle('C:/drafts/my-head.gguf')).toBeTruthy();
+  await user.selectOptions(strategy,'custom');
+  expect(screen.getByTitle('C:/drafts/my-head.gguf')).toBeTruthy();
+  await user.selectOptions(strategy,'ngram+');
+  expect(screen.getByTitle('C:/drafts/my-head.gguf')).toBeTruthy();
+  expect((screen.getByLabelText('组合方式') as HTMLSelectElement).value).toBe('custom');
+});
+
 it('真实键盘 Enter 能继续第二行，其他参数变化不会吞掉待输入换行', async () => {
   const user = userEvent.setup(); const change = vi.fn(); render(<Fields onChange={change} />);
   const textarea = screen.getByLabelText('停止序列') as HTMLTextAreaElement;
