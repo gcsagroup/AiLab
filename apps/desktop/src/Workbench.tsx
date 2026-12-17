@@ -5,7 +5,9 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, ChevronRight, FileCheck2, Play, Save, Square, Settings2, Clock3 } from 'lucide-react';
 import { api, collection, mergeRecords, errorMessage, type ImportKind } from './api';
 import { LibraryReadContext } from './LibraryReadContext';
-import { defaultMediaRuntime, mainMedia, MediaFields, MediaPreview } from './Media';
+import { defaultMediaRuntime, mainMedia, MediaFields, MediaPreview, validImageCount } from './Media';
+import { ImageBatchResults } from './ImageBatchResults';
+import { imageSize, validDimension } from './imageSize';
 import { Checkpoints } from './Checkpoints';
 import { AIAssistance } from './AIAssistance';
 import { libraryModelKind, preferredTextGpu } from './types';
@@ -23,7 +25,7 @@ import type { ExportObject } from './ExportDialog';
 import { ExecutionLocation, UploadSummary } from './ExecutionLocation';
 import { useWorkRecipeContext, WorkRecipeContext } from './WorkRecipeContext';
 import { TaskRuntimeNotice, taskLibraries, type TaskRuntime } from './WindowsTaskRuntime';
-import type { Adapter, Attempt, CheckReport, Dataset, Device, Draft, Kind, Material, Model, Preflight, RunEvent, Runtime, Task } from './types';
+import type { Adapter, Artifact, Attempt, CheckReport, Dataset, Device, Draft, Kind, Material, Model, Preflight, RunEvent, Runtime, Task } from './types';
 import { activeStates, Badge, Button, Dialog, Empty, ErrorNotice, readableSize, stateNames } from './ui';
 
 export const kindLabels: Record<string, string> = { text: '模型', image: '图片', video: '视频', audio: '音频', export: '文件' };
@@ -49,23 +51,24 @@ export function RunResult({ initial, onChanged, onAttemptUpdated, onExport, onRe
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [savedIds, setSavedIds] = useState<string[]>([]);
   const [adapterSaved, setAdapterSaved] = useState(false);
   const [convertedSaved, setConvertedSaved] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const lifetime = useRef(0);
   const cursor = useRef(0);
-  const workKey = useRef(crypto.randomUUID());
+  const workKeys = useRef(new Map<string, string>());
   const adapterKey = useRef(crypto.randomUUID());
   const convertedKey = useRef(crypto.randomUUID());
   const actionKeys = useRef(new Map<string, string>());
+  const [remotePoll, restartRemotePoll] = useState(0);
   const attemptUpdated = useRef(onAttemptUpdated);
   attemptUpdated.current = onAttemptUpdated;
   useEffect(() => {
     let live = true;
     lifetime.current += 1;
     let timer: ReturnType<typeof setTimeout>;
-    setAttempt(initial); setEvents([]); setSaved(false); setError(''); setBusy(false); cursor.current = 0;
+    setAttempt(initial); setEvents([]); setSavedIds([]); workKeys.current.clear(); setError(''); setBusy(false); cursor.current = 0;
     function retry() { if (live) timer = setTimeout(poll, 600); }
     async function poll() {
       const isCurrent = captureLibraryRead();
@@ -96,7 +99,7 @@ export function RunResult({ initial, onChanged, onAttemptUpdated, onExport, onRe
     void poll();
     return () => { live = false; lifetime.current += 1; clearTimeout(timer); };
     // 运行身份固定；页面更新不会重新提交或替换正在读取的尝试。
-  }, [initial.id, captureLibraryRead]);
+  }, [initial.id, captureLibraryRead, remotePoll]);
   // 列表摘要没有配方或产物，不能据此判定本次没有输出。
   const detailsLoaded = Boolean(attempt.snapshot);
   const active = activeStates.has(attempt.state);
@@ -140,6 +143,7 @@ export function RunResult({ initial, onChanged, onAttemptUpdated, onExport, onRe
       const current = await api<Attempt>('GET', `/attempts/${attempt.id}`);
       if (!scope.isCurrent()) { if (scope.isLibraryCurrent()) onChanged(); return; }
       setAttempt(current); attemptUpdated.current?.(current); setConfirmStop(false); onChanged();
+      if (window.ailabHF?.remoteNodes && remote && (action === 'collect' || action === 'reconcile')) restartRemotePoll(value => value + 1);
     }
     catch (e) { if (scope.isCurrent()) setError(errorMessage(e)); }
     finally { if (scope.isMounted()) setBusy(false); }
@@ -147,11 +151,27 @@ export function RunResult({ initial, onChanged, onAttemptUpdated, onExport, onRe
   const textArtifact = attempt.snapshot?.operation === 'generate' ? attempt.artifacts?.find(item => item.media_type === 'text/plain' && item.name === 'result.txt') : undefined;
   const mediaArtifact = attempt.snapshot?.operation === 'generate' ? mainMedia(attempt.artifacts) : undefined;
   const workArtifact = mediaArtifact || textArtifact;
-  const workSaved = saved || Boolean(workArtifact?.id && attempt.saved_work_artifact_ids?.includes(workArtifact.id));
-  async function saveWork() {
+  const imageCount = attempt.snapshot?.kind === 'image' && attempt.snapshot.operation === 'generate'
+    ? Number(attempt.effective_config?.image_count ?? 1) : 1;
+  const batchImages = imageCount > 1 ? (attempt.artifacts ?? []).filter(item => item.media_type === 'image/png') : [];
+  const showBatch = imageCount > 1 && (active || batchImages.length > 0);
+  function saveButton(item: Artifact) {
+    const saved = Boolean(item.id && (savedIds.includes(item.id) || attempt.saved_work_artifact_ids?.includes(item.id)));
+    return <Button busy={busy} disabled={saved} onClick={() => saveWork(item)}>
+      {saved ? <Check size={15} /> : <Save size={15} />}{saved ? '已保存作品' : '保存作品'}
+    </Button>;
+  }
+  async function saveWork(item: Artifact) {
     const scope = captureAction(); if (!scope.isCurrent()) return;
     setBusy(true); setError('');
-    try { await api('POST', '/works', { attempt_id: attempt.id, artifact_id: workArtifact?.id }, workKey.current); if (!scope.isLibraryCurrent()) return; if (scope.isMounted()) setSaved(true); onChanged(); }
+    const id = item.id ?? '';
+    if (!workKeys.current.has(id)) workKeys.current.set(id, crypto.randomUUID());
+    try {
+      await api('POST', '/works', { attempt_id: attempt.id, artifact_id: item.id }, workKeys.current.get(id));
+      if (!scope.isLibraryCurrent()) return;
+      if (scope.isMounted()) setSavedIds(previous => [...previous, id]);
+      onChanged();
+    }
     catch (e) { if (scope.isCurrent()) setError(errorMessage(e)); }
     finally { if (scope.isMounted()) setBusy(false); }
   }
@@ -172,17 +192,17 @@ export function RunResult({ initial, onChanged, onAttemptUpdated, onExport, onRe
     <div className="result-header"><h3>{!detailsLoaded ? '运行记录' : transferring ? '文件传输记录' : training ? '训练记录与产物' : evaluating ? '评测执行记录' : converting ? quantizing ? '量化记录与产物' : '模型实验记录与产物' : '运行结果'}</h3><Badge tone={attempt.state === 'succeeded' ? 'good' : attempt.state === 'failed' ? 'danger' : ''}>{attempt.recovery_required ? '停止状态待核实' : stateNames[attempt.state] || attempt.state}</Badge></div>
     <InferencePerformance attempt={attempt} engineMetric={events.filter(event => event.type === 'metric').at(-1)?.payload} />
     {lastMetric && <section className="training-metrics" aria-label="训练指标"><dl className="facts"><div><dt>训练步数</dt><dd>{String(lastMetric.step ?? lastMetric.completed_steps)} / {String(lastMetric.total_steps)}</dd></div><div><dt>当前损失</dt><dd>{typeof lastMetric.loss === 'number' ? lastMetric.loss.toFixed(5) : '待上报'}</dd></div></dl><p className="muted">损失仅反映本次训练过程，候选质量需要独立评测。</p></section>}
-    {!detailsLoaded ? <Empty title={error ? '运行记录暂时无法读取' : '正在读取运行记录'}>读取完成后显示本次执行的产物与详情，原运行记录保留。</Empty> : transferring ? <Empty title={attempt.recovery_required ? '传输状态待核实' : active ? '正在验证文件传输' : attempt.state === 'succeeded' ? '文件传输验证完成' : attempt.state === 'cancelled' ? '文件传输已停止' : '文件传输未完成'}>{attempt.state === 'failed' ? failureMessage : '本次仅处理已选文件，原始文件与传输记录保留。'}</Empty> : mediaArtifact ? <MediaPreview key={mediaArtifact.id} artifact={mediaArtifact} autoLoad name="本次生成结果" /> : output || reasoning ? <TrialTextOutput key={attempt.id} text={output} reasoning={reasoning} prefilled={prefilled} active={active} /> : training && attempt.state === 'succeeded' ? <Empty title="训练产物已保存">已生成独立 LoRA 适配器，可以保存到模型库进行试用和评测。原始基座文件保留。</Empty> : converting && attempt.state === 'succeeded' ? <Empty title={quantizing ? '量化产物已保存' : '独立模型产物已保存'}>独立模型文件已生成。保存到模型库后可用对应引擎试用，质量尚未通过验收。</Empty> : evaluating && attempt.state === 'succeeded' ? <Empty title="评测执行完成">实际输出与判定已记录，质量结论请查看下方评测报告。</Empty> : <Empty title={attempt.recovery_required ? '原执行状态待核实' : active ? attempt.state === 'paused' ? '训练已暂停' : attempt.state === 'resuming' ? '正在恢复训练状态' : training ? '正在训练模型' : '模型正在处理本次任务' : attempt.state === 'cancelled' ? '本次执行已停止' : mediaGeneration ? '本次没有可显示的媒体结果' : '本次没有文本输出'}>{active ? '记录将随运行持续更新，离开此页不会重复提交任务。' : attempt.state === 'failed' ? failureMessage : '原任务、输入与运行记录已保留。'}</Empty>}
+    {!detailsLoaded ? <Empty title={error ? '运行记录暂时无法读取' : '正在读取运行记录'}>读取完成后显示本次执行的产物与详情，原运行记录保留。</Empty> : transferring ? <Empty title={attempt.recovery_required ? '传输状态待核实' : active ? '正在验证文件传输' : attempt.state === 'succeeded' ? '文件传输验证完成' : attempt.state === 'cancelled' ? '文件传输已停止' : '文件传输未完成'}>{attempt.state === 'failed' ? failureMessage : '本次仅处理已选文件，原始文件与传输记录保留。'}</Empty> : showBatch ? <ImageBatchResults key={attempt.id} images={batchImages} count={imageCount} active={active} saveButton={saveButton} /> : mediaArtifact ? <MediaPreview key={mediaArtifact.id} artifact={mediaArtifact} autoLoad name="本次生成结果" /> : output || reasoning ? <TrialTextOutput key={attempt.id} text={output} reasoning={reasoning} prefilled={prefilled} active={active} /> : training && attempt.state === 'succeeded' ? <Empty title="训练产物已保存">{remote && window.ailabHF?.remoteNodes ? '已接收并校验训练报告及 PEFT、MLX 适配器，可打开文件夹查看。' : '已生成独立 LoRA 适配器，可以保存到模型库进行试用和评测。原始基座文件保留。'}</Empty> : converting && attempt.state === 'succeeded' ? <Empty title={quantizing ? '量化产物已保存' : '独立模型产物已保存'}>独立模型文件已生成。保存到模型库后可用对应引擎试用，质量尚未通过验收。</Empty> : evaluating && attempt.state === 'succeeded' ? <Empty title="评测执行完成">实际输出与判定已记录，质量结论请查看下方评测报告。</Empty> : <Empty title={attempt.recovery_required ? '原执行状态待核实' : active ? attempt.state === 'paused' ? '训练已暂停' : attempt.state === 'resuming' ? '正在恢复训练状态' : training ? '正在训练模型' : '模型正在处理本次任务' : attempt.state === 'cancelled' ? '本次执行已停止' : mediaGeneration ? '本次没有可显示的媒体结果' : '本次没有文本输出'}>{active ? '记录将随运行持续更新，离开此页不会重复提交任务。' : attempt.state === 'failed' ? failureMessage : '原任务、输入与运行记录已保留。'}</Empty>}
     {converting && typeof attempt.effective_config?.source_weight_bytes === 'number' && typeof attempt.effective_config?.output_weight_bytes === 'number' && <section className="training-metrics"><dl className="facts"><div><dt>原权重体积</dt><dd>{readableSize(attempt.effective_config.source_weight_bytes)}</dd></div><div><dt>{quantizing ? '量化权重体积' : '新权重体积'}</dt><dd>{readableSize(attempt.effective_config.output_weight_bytes)}</dd></div></dl><p className="muted">体积来自实际文件，不代表速度提高或质量通过。</p></section>}
     {(attempt.output_text_truncated || output.length >= outputPreviewLimit) && <p className="muted">正文较长，此处仅展示部分内容，完整文本可保存为作品并导出。</p>}
-    {attempt.state === 'failed' && (output || reasoning) && <ErrorNotice message={failureMessage} />}
+    {attempt.state === 'failed' && (output || reasoning || showBatch) && <ErrorNotice message={failureMessage} />}
     <ErrorNotice message={error} />
     {attempt.connection_state === 'disconnected' && <p className="warning">连接已中断，当前显示最后取得的运行状态。重连核实不会再次提交执行。</p>}{attempt.stop_status === 'unknown' && <p className="warning">停止结果尚未确认，不能据此认为任务已经停止或资源已经释放。</p>}
     {!active && attempt.state !== 'succeeded' && attempt.compute_outcome === 'succeeded' && attempt.collection_state === 'succeeded' && <p className="muted recovery-notice">已有计算产物已补收完成，原中断或取消记录仍保留。</p>}{attempt.recovery_required && <p className="warning recovery-notice">{recoveryMessage}</p>}
-    <div className="result-actions"><small>{attempt.state === 'paused' ? '已停在安全检查点，等待继续训练' : active && attempt.phase ? `当前阶段：${phaseNames[attempt.phase] || '处理中'}` : '运行记录自动保存在本机'}</small>{(attempt.allowed_actions || (active ? ['cancel'] : [])).map(action => action === 'cancel' ? <Button key={action} busy={busy} onClick={() => control('cancel')}><Square size={14} />停止运行</Button> : action === 'force-stop' ? <Button key={action} busy={busy} onClick={() => setConfirmStop(true)}>强制停止</Button> : action === 'reconcile' ? <Button key={action} busy={busy} onClick={() => control('reconcile')}>{(attempt.executor_type === 'remote' || attempt.snapshot?.executor_type === 'remote') ? '重连并核实原执行' : '核实原进程'}</Button> : action === 'pause' ? <Button key={action} busy={busy} onClick={() => control('pause')}>保存检查点并暂停</Button> : action === 'resume' ? <Button key={action} busy={busy} onClick={() => control('resume')}>继续训练</Button> : action === 'collect' ? <Button key={action} busy={busy} onClick={() => control('collect')}>只补收已有产物</Button> : null)}{!active && workArtifact && <Button busy={busy} disabled={workSaved} onClick={saveWork}>{workSaved ? <Check size={15} /> : <Save size={15} />}{workSaved ? '已保存作品' : '保存作品'}</Button>}</div>
+    <div className="result-actions"><small>{attempt.state === 'paused' ? '已停在安全检查点，等待继续训练' : active && attempt.phase ? `当前阶段：${phaseNames[attempt.phase] || '处理中'}` : '运行记录自动保存在本机'}</small>{(attempt.allowed_actions || (active ? ['cancel'] : [])).map(action => action === 'cancel' ? <Button key={action} busy={busy} onClick={() => control('cancel')}><Square size={14} />停止运行</Button> : action === 'force-stop' ? <Button key={action} busy={busy} onClick={() => setConfirmStop(true)}>强制停止</Button> : action === 'reconcile' ? <Button key={action} busy={busy} onClick={() => control('reconcile')}>{(attempt.executor_type === 'remote' || attempt.snapshot?.executor_type === 'remote') ? '重连并核实原执行' : '核实原进程'}</Button> : action === 'pause' ? <Button key={action} busy={busy} onClick={() => control('pause')}>保存检查点并暂停</Button> : action === 'resume' ? <Button key={action} busy={busy} onClick={() => control('resume')}>继续训练</Button> : action === 'collect' ? <Button key={action} busy={busy} onClick={() => control('collect')}>只补收已有产物</Button> : null)}{!active && !showBatch && workArtifact && saveButton(workArtifact)}</div>
     {confirmStop && <Dialog title="强制停止本次运行" onClose={() => setConfirmStop(false)}><p>正常停止尚未完成。强制停止可能丢失尚未保存的训练进度，原运行记录会保留。</p><div className="dialog-footer"><Button onClick={() => setConfirmStop(false)}>继续等待</Button><Button busy={busy} onClick={() => control('force-stop')}>确认强制停止</Button></div></Dialog>}
-    {!active && Boolean(attempt.artifacts?.length) && <div className="result-actions">{attempt.artifacts?.some(item => ['adapters.safetensors', 'pytorch_lora_weights.safetensors'].includes(item.name || '')) && <Button busy={busy} disabled={adapterSaved} onClick={saveAdapter}>{adapterSaved ? '已保存实验适配器' : '保存训练适配器'}</Button>}{converting && attempt.artifacts?.some(item => item.name === 'conversion.json') && <Button busy={busy} disabled={convertedSaved} onClick={saveConverted}>{convertedSaved ? quantizing ? '已保存实验量化模型' : '已保存实验模型' : quantizing ? '保存实验量化模型' : '保存实验模型'}</Button>}{onExport && <Button onClick={() => onExport({ type: 'report', id: attempt.id, name: '本次执行报告' })}>导出执行报告</Button>}</div>}
-    {training && attempt.snapshot?.kind !== 'image' && <Checkpoints attempt={attempt} onRestoreTask={onRestoreTask} />}
+    {!active && Boolean(attempt.artifacts?.length) && <div className="result-actions">{remote && window.ailabHF?.remoteNodes ? <Button disabled={busy} onClick={() => void api('POST', `/attempts/${attempt.id}/reveal-remote`, {}).catch(e => setError(errorMessage(e)))}>打开已接收文件夹</Button> : <>{attempt.artifacts?.some(item => ['adapters.safetensors', 'pytorch_lora_weights.safetensors'].includes(item.name || '')) && <Button busy={busy} disabled={adapterSaved} onClick={saveAdapter}>{adapterSaved ? '已保存实验适配器' : '保存训练适配器'}</Button>}{converting && attempt.artifacts?.some(item => item.name === 'conversion.json') && <Button busy={busy} disabled={convertedSaved} onClick={saveConverted}>{convertedSaved ? quantizing ? '已保存实验量化模型' : '已保存实验模型' : quantizing ? '保存实验量化模型' : '保存实验模型'}</Button>}{attempt.effective_config?.engine === 'gguf-conversion' ? <Button disabled={busy} onClick={() => void api('POST', `/attempts/${attempt.id}/reveal-gguf`, {}).catch(e => setError(errorMessage(e)))}>打开 GGUF 所在目录</Button> : onExport && <Button onClick={() => onExport({ type: 'report', id: attempt.id, name: '本次执行报告' })}>导出执行报告</Button>}</>}</div>}
+    {training && !(remote && window.ailabHF?.remoteNodes) && attempt.snapshot?.kind !== 'image' && <Checkpoints attempt={attempt} onRestoreTask={onRestoreTask} />}
     {detailsLoaded && <details className="run-details"><summary>运行详情与配方</summary><dl className="facts"><div><dt>运行编号</dt><dd>{attempt.id}</dd></div><div><dt>产物文件</dt><dd>{attempt.artifacts?.length || 0}</dd></div></dl><h4>提交配方</h4><pre>{JSON.stringify(attempt.snapshot || {}, null, 2)}</pre>{attempt.effective_config && <><h4>执行器实际配置</h4><pre>{JSON.stringify(attempt.effective_config, null, 2)}</pre></>}<ol className="event-list">{events.filter(event => event.type !== 'token' && event.type !== 'reasoning').map(event => <li key={event.sequence}><span>{event.type}</span><span>{String(event.payload.message || event.payload.phase || event.payload.state || '')}</span></li>)}</ol></details>}
   </section>;
 }
@@ -305,7 +325,7 @@ export default function Workbench({ task, taskRuntime, models: listedModels, dat
     return () => currentLifetime === lifetime.current && libraryCurrent();
   }
   async function attachMaterial(file: File) {
-    const path = window.ailabHF?.filePath?.(file);
+    const path = await window.ailabHF?.filePath?.(file);
     if (!path || configurationReadonly()) return;
     const current = captureDraftRead(), modelId = latestDraft.current.model_id;
     try {
@@ -444,7 +464,9 @@ export default function Workbench({ task, taskRuntime, models: listedModels, dat
   const train = draft.operation === 'train';
   const windowsTrial = Boolean(window.ailabHF) && !train;
   const draftModels = windowsTrial ? listedModels : models;
-  const available = draftModels.filter(model => windowsTrial
+  const available = draftModels.filter(model => remote && window.ailabHF?.remoteNodes
+    ? libraryModelKind(model) === 'text' && model.format?.toLowerCase() !== 'gguf'
+    : windowsTrial
     ? libraryModelKind(model) === task.kind && model.execution_available !== false
     : !model.modality || model.modality === task.kind);
   const runtime: Runtime = { ...(task.kind !== 'text' ? defaultMediaRuntime(task.kind, train) : train ? defaultTrainingRuntime : defaultRuntime), ...draft.runtime };
@@ -470,7 +492,10 @@ export default function Workbench({ task, taskRuntime, models: listedModels, dat
     }).catch(e=>{if(live)setLoadStatus('基座模型加载失败：'+errorMessage(e));});
     return ()=>{live=false;void api('DELETE','/models/resident',owner).catch(()=>{});};
   },[localText,draft.model_id,task.id,task.project_id,runtime.device_id,runtime.context_limit,runtime.kv_precision,runtime.cpu_threads,runtime.prefill_step_size,runtime.speculative_mode,runtime.prefix_cache,customPath,needsDraftFile]);
-  const generationBlocked = needsDraftFile || Boolean(localText && runtime.structured_output && outputTemplateError(runtime.output_template)) || (task.kind === 'text' && !train && Object.keys(generationNumericErrors(runtime, remote)).length > 0);
+  const imageSettingsBlocked = windowsTrial && task.kind === 'image' &&
+    !['esrgan-x4', 'mosr-x4'].includes(currentModel?.pipeline ?? '') &&
+    (!Object.values(imageSize(draft.runtime)).every(validDimension) || !validImageCount(runtime.image_count ?? 1));
+  const generationBlocked = imageSettingsBlocked || needsDraftFile || Boolean(localText && runtime.structured_output && outputTemplateError(runtime.output_template)) || (task.kind === 'text' && !train && Object.keys(generationNumericErrors(runtime, remote)).length > 0);
   const trainingBlocked = task.kind === 'text' && train && (!trainingContract.contract || !trainingContract.isCurrent() || Object.keys(trainingParameterErrors(trainingContract.contract, runtime)).length > 0);
   useEffect(() => {
     if (task.kind === 'text' && train && !trainingContract.contract) { setPreflight(null); submitKey.current = null; }
@@ -501,6 +526,10 @@ export default function Workbench({ task, taskRuntime, models: listedModels, dat
     <div className="breadcrumb"><button tabIndex={0} onClick={() => void back()}><ArrowLeft size={15} />工作台</button><ChevronRight size={14} /><span>{kindLabels[task.kind]}{train ? '训练 / 微调' : '运行 / 试用'}</span></div>
     <div className="page-heading"><div><h1>{task.name}</h1><p>选择模型、准备输入，检查配置后开始本次{train ? '训练' : '运行'}。</p>{saving && !busy && <small role="status">正在自动保存草稿…</small>}</div><Button busy={busy} disabled={!dirty || runningReadonly} onClick={saveOnly}><Save size={15} />{dirty ? '保存草稿' : '草稿已保存'}</Button></div>
     {taskRuntime && windowsTrial && !remote && <TaskRuntimeNotice runtime={taskRuntime} kind={draft.kind} pipeline={currentModel?.pipeline} />}
+    {localText && currentModel?.pipeline === 'llama-qwen4' && <p className="muted">
+      Qwen4 默认开启思考。试跑短回答时，可在运行设置中关闭思考，或增加最大生成长度。
+      {currentModel.supports_media ? '可拖入一张 PNG 图片提问。' : '如需图片问答，请将配套的 mmproj 与全部分片放在同一目录后导入。'}
+    </p>}
     <WorkRecipeContext state={recipeContext} draft={draft} />
     {runningReadonly && <div className="warning" role="status"><p>{latestAttempt?.recovery_required ? '当前执行的停止状态待核实，配置暂时只读。请先核实原执行。' : latestAttempt?.state === 'paused' ? '当前训练已暂停，配置保持只读。可以继续训练或停止。' : '当前任务正在执行，配置只读。执行结束后可继续修改。'}</p><Button disabled={showingLatest} onClick={() => setAttempt(latestAttempt)}>查看当前执行</Button></div>}
     <div className="workbench-layout"><section ref={composer} className={`composer${marketNotice ? ' market-selection-applied' : ''}`} aria-label="任务配置">
@@ -509,11 +538,11 @@ export default function Workbench({ task, taskRuntime, models: listedModels, dat
       <fieldset className="task-fields" disabled={editingDisabled || Boolean(draft.checkpoint_id)}>
       {task.kind === 'text' ? <>
       <div className="field"><div className="label-action"><label htmlFor="base-model">基座模型</label><button tabIndex={0} type="button" onClick={() => onImport('model')}>导入模型</button></div><select id="base-model" aria-label="选择基座模型" value={draft.model_id || ''} onChange={e => selectBase(e.target.value || null)}><option value="">请选择已导入的模型</option>{draft.model_id && !available.some(model => model.id === draft.model_id) && <option value={draft.model_id} disabled={windowsTrial}>已保存模型 · 尚未读回（{draft.model_id}）</option>}{available.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select>{localText && draft.model_id && <small role="status" className="muted">{loadStatus}</small>}</div>
-      {currentModel && <small className="muted">{currentModel.format} · 本机文件已登记</small>}{!train && !remote && (Boolean(draft.adapter_id) || adapters.some(item => item.base_model_id === draft.model_id)) && <label>训练适配器<select aria-label="训练适配器" value={draft.adapter_id || ''} onChange={e => change({ ...draft, adapter_id: e.target.value || null })}><option value="">仅使用基座模型</option>{draft.adapter_id && !adapters.some(item => item.id === draft.adapter_id && item.base_model_id === draft.model_id) && <option value={draft.adapter_id}>已保存适配器 · 待核实（{draft.adapter_id}）</option>}{adapters.filter(item => item.base_model_id === draft.model_id).map(item => <option key={item.id} value={item.id}>{item.name} · 实验产物</option>)}</select><small className="warning">实验适配器用于比较训练前后的输出，质量尚未通过验收。</small></label>}
+      {remote && window.ailabHF?.remoteNodes && <small className="muted">远程生成和训练需导入 Qwen2.5-0.5B-Instruct 完整原始目录。仅发送检查中列出的文件与本次输入。</small>}{currentModel && <small className="muted">{currentModel.format} · 本机文件已登记</small>}{!train && !remote && (Boolean(draft.adapter_id) || adapters.some(item => item.base_model_id === draft.model_id)) && <label>训练适配器<select aria-label="训练适配器" value={draft.adapter_id || ''} onChange={e => change({ ...draft, adapter_id: e.target.value || null })}><option value="">仅使用基座模型</option>{draft.adapter_id && !adapters.some(item => item.id === draft.adapter_id && item.base_model_id === draft.model_id) && <option value={draft.adapter_id}>已保存适配器 · 待核实（{draft.adapter_id}）</option>}{adapters.filter(item => item.base_model_id === draft.model_id).map(item => <option key={item.id} value={item.id}>{item.name} · 实验产物</option>)}</select><small className="warning">实验适配器用于比较训练前后的输出，质量尚未通过验收。</small></label>}
       {train ? <><div className="field"><div className="label-action"><label htmlFor="training-data">训练数据</label><button tabIndex={0} type="button" onClick={() => onImport('dataset')}>导入数据</button></div><select id="training-data" aria-label="选择训练数据" value={draft.dataset_id || ''} onChange={e => change({ ...draft, dataset_id: e.target.value || null })}><option value="">请选择已检查的数据集</option>{currentDataset?.dataset_split_role === 'validation' && <option value={currentDataset.id} disabled>{currentDataset.name} · 验证子集（不可训练）</option>}{datasets.filter(dataset => dataset.schema !== 'image_caption_v1' && dataset.dataset_split_role !== 'validation').map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name} · {dataset.sample_count || 0} 条{dataset.dataset_split_role === 'train' ? ' · 训练子集' : ''}</option>)}</select></div>{currentDataset && <DatasetSplitBinding dataset={currentDataset} projectId={task.project_id} model={currentModel} maxSeqLength={runtime.max_seq_length ?? 512} onInspect={() => setSplittingDataset(currentDataset)} />}<div className="field"><div className="label-action"><label htmlFor="training-evaluation-plan">训练前冻结评测方案</label>{onCreateEvaluationPlan && <button tabIndex={0} type="button" onClick={onCreateEvaluationPlan}>新建评测方案</button>}</div><select id="training-evaluation-plan" value={draft.evaluation_plan_id || ''} onChange={e => change({ ...draft, evaluation_plan_id: e.target.value || null })}><option value="">暂不绑定 · 仅生成实验产物</option>{evaluationPlans.map(plan => <option key={plan.id} value={plan.id}>{plan.name} · {plan.sample_count} 条</option>)}</select><small className={draft.evaluation_plan_id ? 'muted' : 'warning'}>{draft.evaluation_plan_id ? '提交时固定此评测方案的版本，用于训练后的独立质量验收。' : '未提前绑定评测方案的训练产物可以试用与对照，不能直接登记为已验收候选。'}</small></div><div className="two-fields"><label>训练类型<input value="SFT 监督微调" readOnly /></label><label>更新方式<input value="LoRA" readOnly /></label></div><p className="muted">训练将生成独立适配器，保留原始模型与数据版本。提交前会检查实际监督内容与运行环境。</p></> : <label>输入内容<textarea aria-label="输入内容" onDragOver={e=>{if(currentModel?.supports_media && e.dataTransfer.types.includes("Files"))e.preventDefault();}} onDrop={e=>{if(!currentModel?.supports_media || !e.dataTransfer.files.length)return; e.preventDefault(); if(e.dataTransfer.files.length!==1){setError("每次可拖入一份素材。");return;} void attachMaterial(e.dataTransfer.files[0]);}} rows={7} value={draft.input.prompt} placeholder={currentModel?.pipeline === 'llama-ocr' ? '拖入含文字的 PNG 图片，在素材引用下一行输入“Free OCR.”。' : currentModel?.pipeline === 'llama-rerank' ? '首行输入查询，之后每行输入一份候选文本。' : currentModel?.pipeline === 'llama-decision' ? '输入含 state 和 questions 的 JSON。' : currentModel?.supports_media ? "可拖入一份本机素材并输入问题；也可在首行写 @素材 加项目素材名称或编号。" : "输入你希望模型处理的内容…"} onChange={e => change({ ...draft, input: { ...draft.input, prompt: e.target.value } })} /></label>}
       <details className="runtime-settings" open><summary><Settings2 size={15} />运行设置</summary><div className="form-stack"><ExecutionLocation projectId={task.project_id} value={draft.execution_target_id} disabled={editingDisabled || Boolean(draft.checkpoint_id)} onChange={changeLocation} />{!train && !remote && <RuntimePresets runtime={runtime} disabled={editingDisabled} onApply={value => change({ ...draft, runtime: value })} />}{remote ? <label>执行设备<input readOnly value="NVIDIA CUDA · BF16" /></label> : <label>执行设备<select value={runtime.device_id} onChange={e => updateRuntime('device_id', e.target.value)}>{!devices.some(device => device.id === runtime.device_id) && (devices.length > 0 || runtime.device_id !== 'apple-gpu') && <option value={runtime.device_id}>已保存设备 · 待检查（{runtime.device_id}）</option>}{devices.length ? devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>) : <option value={window.ailabHF ? 'cpu' : 'apple-gpu'}>{window.ailabHF ? '本机 CPU' : '本机 Apple GPU'}</option>}</select></label>}
       {windowsTrial && !remote && runtime.device_id === 'cpu' && <CpuThreadsField devices={devices} value={runtime.cpu_threads} onChange={threads => updateRuntime('cpu_threads', threads)} />}
-      {train ? <TrainingFields runtime={runtime} state={trainingContract} disabled={editingDisabled || Boolean(draft.checkpoint_id)} acceptedSamples={preflight?.check_report?.accepted_samples} onChange={updateRuntime} /> : <div className="two-fields">{!remote && <><label>KV 缓存精度<select value={runtime.kv_precision ?? (windowsTrial ? 'f16' : 'auto')} onChange={e => updateRuntime('kv_precision', e.target.value)}><option value="auto">模型精度</option>{window.ailabHF ? <><option value="f16">FP16 · 16 位（默认）</option><option value="q8">Q8_0 · 8-bit</option><option value="q4">Q4_0 · 4-bit</option></> : <option value="q4" disabled>4-bit · 质量未通过</option>}</select></label><label>提示词分块上限<select value={runtime.prefill_step_size ?? 2048} onChange={e => updateRuntime('prefill_step_size', Number(e.target.value))}><option value={512}>512 词元</option><option value={2048}>2048 词元</option><option value={4096}>4096 词元</option></select></label></>}<GenerationNumericFields runtime={runtime} remote={remote} onChange={updateRuntime} /></div>}{!train && <GenerationFields key={task.id} speculative={localText} unavailable={available.find(m=>m.id===draft.model_id)?.speculative_unavailable} supportsThinking={Boolean(window.ailabHF && models.find(m=>m.id===draft.model_id)?.supports_thinking)} runtime={runtime} disabled={editingDisabled} onChange={value => change({ ...draft, runtime: value })} />}{train && <small>仅监督助手回答；超长样本排除，不拼接。检查时会列出有效监督量。</small>}</div></details>
+      {train ? <TrainingFields runtime={runtime} state={trainingContract} disabled={editingDisabled || Boolean(draft.checkpoint_id)} acceptedSamples={preflight?.check_report?.accepted_samples} onChange={updateRuntime} /> : <div className="two-fields">{!remote && <><label>KV 缓存精度<select value={runtime.kv_precision ?? (windowsTrial ? 'f16' : 'auto')} onChange={e => updateRuntime('kv_precision', e.target.value)}><option value="auto">模型精度</option>{window.ailabHF ? <><option value="f16">FP16 · 16 位（默认）</option><option value="q8">Q8_0 · 8-bit</option><option value="q4">Q4_0 · 4-bit</option></> : <option value="q4" disabled>4-bit · 质量未通过</option>}</select></label><label>提示词分块上限<select value={runtime.prefill_step_size ?? 2048} onChange={e => updateRuntime('prefill_step_size', Number(e.target.value))}><option value={512}>512 词元</option><option value={2048}>2048 词元</option><option value={4096}>4096 词元</option></select></label></>}<GenerationNumericFields runtime={runtime} remote={remote} onChange={updateRuntime} /></div>}{!train && <GenerationFields key={task.id} speculative={localText} unavailable={available.find(m=>m.id===draft.model_id)?.speculative_unavailable} supportsThinking={Boolean(window.ailabHF && models.find(m=>m.id===draft.model_id)?.supports_thinking)} runtime={runtime} disabled={editingDisabled} onChange={value => change({ ...draft, runtime: value })} />}{train && <small>{remote && window.ailabHF?.remoteNodes ? '仅监督助手回答。开始后，节点使用原模型分词器检查可训练样本。' : '仅监督助手回答；超长样本排除，不拼接。检查时会列出有效监督量。'}</small>}</div></details>
       </> : <MediaFields devices={devices} deviceName={checkedDeviceName} draft={draft} models={draftModels} datasets={datasets} adapters={adapters} materials={materials} onChange={change} onImport={onImport} />}
       {train && ['text', 'image'].includes(task.kind) && <Button disabled={editingDisabled || Boolean(draft.checkpoint_id)} onClick={openMarket}>从数据市场选择训练数据</Button>}
       </fieldset>

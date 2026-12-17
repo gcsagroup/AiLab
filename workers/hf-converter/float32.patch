@@ -1,0 +1,35 @@
+diff --git a/reader.go b/reader.go
+--- a/reader.go
++++ b/reader.go
+@@ -35,6 +35,10 @@ const (
+ 	tensorKindF16
+ )
+ 
++// Each converter process writes one model. Keep norms and router tensors in
++// F32, and let the caller select the precision for the other weights.
++var ModelWeightKind uint32 = tensorKindF16
++
+ func (t tensorBase) Kind() uint32 {
+ 	if strings.HasSuffix(t.name, ".ffn_gate_inp.weight") ||
+ 		t.name == "token_types.weight" ||
+@@ -52,7 +56,7 @@ func (t tensorBase) Kind() uint32 {
+ 	case 1:
+ 		return tensorKindF32
+ 	default:
+-		return tensorKindF16
++		return ModelWeightKind
+ 	}
+ }
+ 
+diff --git a/convert.go b/convert.go
+--- a/convert.go
++++ b/convert.go
+@@ -35,7 +35,7 @@ type AdapterParameters struct {
+ 
+ func (ModelParameters) KV(t *Tokenizer) ggml.KV {
+ 	kv := ggml.KV{
+-		"general.file_type":            uint32(1),
++		"general.file_type":            ModelWeightKind,
+ 		"general.quantization_version": uint32(2),
+ 		"tokenizer.ggml.pre":           t.Pre,
+ 		"tokenizer.ggml.model":         t.Vocabulary.Model,

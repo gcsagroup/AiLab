@@ -166,7 +166,7 @@ function metadata(file, directory = false) {
         else throw Error('GGUF 元数据类型不受支持。');
       } else if (type === 7 && ['clip.has_gen_audio_encoder','clip.has_audio_encoder','clip.has_vision_encoder','tokenizer.ggml.normalizer.nfc','ailab.cpu_no_repack'].includes(key)) meta[key]=!!take(1)[0];
       else if ((/\.(block_count|nextn_predict_layers|embedding_length|attention\.(head_count|head_count_kv|key_length|value_length))$/.test(key) || key.endsWith('.pooling_type') || key.endsWith('.context_length') || ['clip.audio.projection_dim','clip.vision.projection_dim'].includes(key) || key==='exaone-moe.expert_gating_func' || qwenPleDimensions.has(key) ||
-                key==='general.alignment' || key==='split.count' || key==='gemma4.embedding_length_per_layer_input' || key==='minimax-01.block_count' || key==='minimax-01.full_attention_interval') && [0,1,2,3,4,5].includes(type)) {
+                key==='general.alignment' || key==='general.file_type' || key==='split.count' || key==='gemma4.embedding_length_per_layer_input' || key==='minimax-01.block_count' || key==='minimax-01.full_attention_interval') && [0,1,2,3,4,5].includes(type)) {
         const size = widths[type], buf = take(size);
         meta[key] = type % 2 ? buf.readIntLE(0,size) : buf.readUIntLE(0,size);
       }
@@ -208,6 +208,7 @@ function metadata(file, directory = false) {
     let animaTextEmbedding = false, animaLastLayer = false;
     let irisTextEmbedding = false;
     let wanPatch = false, wanHead = false, umt5Embedding = false, umt5AttentionBias = false;
+    let floatMatrices = false, quantizedMatrices = false, hasExpertWeights = false;
     for (let i = 0; i < tensors; i++) {
       const name = str(true),
         dims = u32();
@@ -228,6 +229,11 @@ function metadata(file, directory = false) {
       if (compactText==='q4_0' && meta['general.architecture']==='cogvlm' && /^blk\.\d+\.(?:vis_)?attn_q\.weight$/.test(name)) legacyCogQkv=true;
       if (name==='v.blk.0.attn_q.weight') splitVisionQ=true;
       const typePosition=pos, tensorType=u32();
+      if (dims >= 3 && /_exps\.weight$/.test(name)) hasExpertWeights = true;
+      if (dims >= 2) {
+        if ([0, 1, 30].includes(tensorType)) floatMatrices = true;
+        else quantizedMatrices = true;
+      }
       if (compactText) compactSavings+=compactSaving(compactText,name,shape,tensorType,alignment);
       if (tensorType>=31 && tensorType<=33) legacyQ4=true;
       if (meta['general.architecture']==='granite_swa' && /^blk\.\d+\.ffn_gate_shexp\.weight$/.test(name))
@@ -392,6 +398,10 @@ function metadata(file, directory = false) {
     else if (!component && arch !== 'audiocpp' && ((visual && !temporal && arch !== 'stable-video-diffusion') || upscalePipeline)) kind = 'image';
     const cpuProfile=(compactSavings>0 || meta['ailab.cpu_no_repack']) && measuredCpuProfile(arch,stat.size,fd,pos);
     const value = {
+      fileTypeId: meta['general.file_type'],
+      floatWeights: floatMatrices && !quantizedMatrices,
+      ...(hasExpertWeights ? {hasExpertWeights:true} : {}),
+      ...(fileType === 'imatrix' ? {isImatrix:true} : {}),
       ...llama,
       ...features,
       ...(meta['split.count'] > 1 ? {splitCount:meta['split.count']} : {}),

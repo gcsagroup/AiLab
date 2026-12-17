@@ -6,6 +6,7 @@ import type { Kind } from './types';
 import type { RuntimeStatus } from './windowsWorkbenchApi';
 
 export function taskLibraries(kind: Kind, pipeline?: string) {
+  if (kind === 'text' && pipeline === 'llama-qwen4') return { standard: 'qwen4', cuda: 'qwen4-cuda' };
   return runtimes[pipeline && runtimes.languageAudioPipelines.includes(pipeline) ? 'text' : kind];
 }
 

@@ -216,6 +216,35 @@ test('published model IDs resolve to the matching GGUF inference bundles and pre
   } finally { await service.close(); }
 });
 
+test('Qwen4 pairs the primary GGUF with its n-gram shard and projector, and checks both hashes', async () => {
+  const publisher = 'Qwen/Qwen4-35B-A3B';
+  const release = require('../../apps/windows-ui/hf/language-sources.json')[publisher.toLowerCase()];
+  for (const corrupt of [false, true]) {
+    const hub = new HubClient({fetchImpl: async url => {
+      const parts = new URL(url).pathname.split('/');
+      const id = parts.slice(3, 5).join('/');
+      const converted = id === release.repo;
+      const files = converted ? [
+        [release.filename, release.sha256],
+        [release.shards[0].path, corrupt ? 'c'.repeat(64) : release.shards[0].sha256],
+        [release.projector.path, release.projector.sha256],
+        ['MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf', 'd'.repeat(64)],
+      ] : [['model.safetensors', 'a'.repeat(64)]];
+      return Response.json({id, sha:converted ? release.revision : 'b'.repeat(40),
+        siblings: files.map(([rfilename,sha256]) => ({rfilename, size:16, lfs:{sha256}}))});
+    }});
+    const service = new OfficialModels({dataDir:await mkdtemp(path.join(tmpdir(),'ailab-qwen4-')),hub});
+    try {
+      if (corrupt) await assert.rejects(service.inspect(publisher), /配套分片/);
+      else {
+        const entry = await service.inspect(publisher);
+        assert.deepEqual(entry.variants, [release.filename]);
+        assert.deepEqual(entry.files.map(f => f.path), [release.filename,release.shards[0].path,release.projector.path]);
+      }
+    } finally { await service.close(); }
+  }
+});
+
 test('Qwen3.8 publisher card selects the tested revision and matching projector', async () => {
   const publisher='Qwen/Qwen3.8-27B';
   const release=require('../../apps/windows-ui/hf/language-sources.json')[publisher.toLowerCase()];

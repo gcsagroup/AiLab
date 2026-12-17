@@ -10,7 +10,7 @@ export type ExportRecord = { id: string; task_id: string; attempt_id: string; ob
 const terminal = new Set(['succeeded', 'failed', 'cancelled']);
 
 export default function ExportDialog({ object, projectId, initial, onClose, onChanged }: { object: ExportObject; projectId: string; initial?: ExportRecord; onClose: () => void; onChanged: () => void }) {
-  const nativePicker = object.type === 'work' ? window.ailabHF?.pickAssetPath : undefined;
+  const nativePicker = ['work','model'].includes(object.type) ? window.ailabHF?.pickAssetPath : undefined;
   const pickerAvailable = canPickFile() || Boolean(nativePicker);
   const captureLibraryRead = useContext(LibraryReadContext);
   const [selection, setSelection] = useState<ImportSelection>({ path: '' });

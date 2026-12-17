@@ -34,6 +34,8 @@ test('a click reuses a ready component and each media pipeline selects the match
   expect(taskLibraries('image')).toEqual(taskLibraries('video'));
   expect(taskLibraries('audio', 'llama-tts')).toEqual(taskLibraries('text'));
   expect(taskLibraries('audio', 'audiocpp-tts').cuda).toBe('audio-cuda');
+  expect(taskLibraries('text', 'llama-qwen4')).toEqual({ standard: 'qwen4', cuda: 'qwen4-cuda' });
+  expect(taskLibraries('text', 'llama-chat')).toEqual({ standard: 'base', cuda: 'text-cuda' });
 });
 
 test('missing components start automatically, display progress, cancel and retry on the task', async () => {

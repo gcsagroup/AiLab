@@ -1,11 +1,12 @@
 import { preferredTextGpu } from './types';
+import { imageSize } from './imageSize';
 import { previewApi, rememberRecipeTask } from './previewApi';
 import type { ExportRecord } from './ExportDialog';
 import type { Attempt, Task } from './types';
 
 declare global {
   interface Window {
-    ailabHF?: { filePath?: (file:File)=>string; pickAssetPath?: (kind:'material'|'work-export') => Promise<{path:string;grant_id?:string}|null>; runtime?: (action: RuntimeAction, component?: string) => Promise<RuntimeStatus>; request: (action: string, payload: unknown) => Promise<{ok: true; data: unknown} | {ok: false; error: {code: string; message: string}}> };
+    ailabHF?: { remoteNodes?: boolean; filePath?: (file:File)=>string | Promise<string>; pickAssetPath?: (kind:'material'|'dataset'|'model-file'|'model-directory'|'work-export'|'imatrix') => Promise<{path:string;grant_id?:string}|null>; runtime?: (action: RuntimeAction, component?: string) => Promise<RuntimeStatus>; request: (action: string, payload: unknown) => Promise<{ok: true; data: unknown} | {ok: false; error: {code: string; message: string}}> };
   }
 }
 export type RuntimeAction = 'status' | 'prepare' | 'cancel' | 'choose-directory' | 'reset-directory';
@@ -36,7 +37,7 @@ function windowsTask(task:Task) {
   if(task.operation==='generate' && !task.draft.execution_target_id && (r.engine==='mlx'||r.device_id==='apple-gpu'||r.engine==='kokoro'||r.engine==='diffusers')){
     r.engine='ailab-gguf';
     if (!r.device_id || r.device_id==='apple-gpu') r.device_id='cpu';
-    if(task.kind==='image')Object.assign(r,{size:r.size??512,steps:r.steps??20,cfg:r.cfg??7.5});
+    if(task.kind==='image')Object.assign(r,{...imageSize(r),image_count:r.image_count??1,steps:r.steps??20,cfg:r.cfg??7.5});
     if(task.kind==='video')Object.assign(r,{steps:r.steps??25,frames:r.frames??14,fps:r.fps??7});
     if(task.kind==='audio')Object.assign(r,{voice:r.voice??'zf_xiaobei',speed:r.speed??1,sample_rate:24000});
   }
@@ -45,6 +46,10 @@ function windowsTask(task:Task) {
 export async function windowsWorkbenchApi<T>(method:string,path:string,body?:unknown,idempotencyKey?:string):Promise<T>{
   if(!window.ailabHF)return previewApi<T>(method,path,body);
   const route=path.split('?')[0];
+  if (window.ailabHF.remoteNodes && (/^\/(execution-targets|remote-transfers|datasets)(\/|$)/.test(route) || /^\/projects\/[^/]+\/execution-default$/.test(route)))
+    return native<T>(method, path, body, idempotencyKey);
+  if (method === 'POST' && ['/conversions','/format-conversions'].includes(route))
+    return rememberRecipeTask(await native<Task>(method,path,body,idempotencyKey)) as T;
   if (method === 'POST' && /^\/works\/work-[\w-]+\/reuse-task$/.test(route))
     return rememberRecipeTask(await native<Task>(method,path,body,idempotencyKey)) as T;
   if (method === 'GET' && /^\/tasks\/task-export-[a-f0-9]{32}$/.test(route))
@@ -65,8 +70,14 @@ export async function windowsWorkbenchApi<T>(method:string,path:string,body?:unk
   if (route.startsWith('/workflow-runs') || route.startsWith('/tasks/task-wf-'))
     return native<T>(method,path,body,idempotencyKey);
   if(method==='POST'&&route==='/tasks'){
-    let task=windowsTask(await previewApi<Task>(method,path,body));
-    if(task.operation==='generate'&&['text','image','video'].includes(task.kind)){
+    const request = body as Partial<Task>;
+    let initial = body;
+    if (window.ailabHF.remoteNodes && request.kind === 'text' && ['generate','train'].includes(request.operation || '')) {
+      const location = await native<{execution_target_id:string|null}>('GET', '/projects/' + encodeURIComponent(request.project_id!) + '/execution-default');
+      initial = {...request, execution_target_id: location.execution_target_id};
+    }
+    let task=windowsTask(await previewApi<Task>(method,path,initial));
+    if(!task.draft.execution_target_id && task.operation==='generate'&&['text','image','video'].includes(task.kind)){
       const inventory=await native<{items:{id:string;free_bytes:number;cuda_engines?:string[]}[]}>('GET','/devices').catch(()=>({items:[]}));
       const minFreeGiB = task.kind === 'video' ? 3 : 2;
       const gpu = task.kind==='text' ? preferredTextGpu(inventory.items) :
@@ -78,6 +89,7 @@ export async function windowsWorkbenchApi<T>(method:string,path:string,body?:unk
   const action=/^\/tasks\/(task-[\w-]+)\/(preflight|attempts)$/.exec(route);
   if(action){
     const task=windowsTask(await previewApi<Task>('GET','/tasks/'+action[1]));
+    if (task.draft.execution_target_id && !window.ailabHF.remoteNodes) throw Error('当前运行环境不支持远程执行。');
     const snapshot={id:task.id,project_id:task.project_id,kind:task.kind,operation:task.operation,draft_revision:task.draft_revision,draft:task.draft};
     return native<T>(method,path,body,idempotencyKey,snapshot);
   }

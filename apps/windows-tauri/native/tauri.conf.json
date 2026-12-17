@@ -1,0 +1,13 @@
+{
+  "productName": "GCSA AiLab",
+  "version": "3.0.0",
+  "identifier": "org.gcsa.ailab.ui-preview",
+  "build": { "frontendDist": "../app/dist" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

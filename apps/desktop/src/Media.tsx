@@ -4,11 +4,13 @@ import type { Adapter, Artifact, Dataset, Device, Draft, Material, Model, Runtim
 import { Button, ErrorNotice } from './ui';
 import { CpuThreadsField } from './CpuThreadsField';
 import { libraryModelKind } from './types';
+import { ImageSizeFields } from './ImageSizeFields';
+import { DEFAULT_IMAGE_SIZE } from './imageSize';
 
 export function defaultMediaRuntime(kind: string, train: boolean): Runtime {
   if (kind === 'audio') return { engine: 'kokoro', device_id: 'cpu', voice: 'zf_xiaobei', speed: 1, sample_rate: 24000, seed: 0 };
   if (kind === 'video') return { engine: 'diffusers', device_id: 'apple-gpu', steps: 25, frames: 14, fps: 7, seed: 0 };
-  return train ? { engine: 'diffusers', device_id: 'apple-gpu', size: 512, steps: 12, learning_rate: 0.0001, lora_rank: 4, seed: 0 } : { engine: 'diffusers', device_id: 'apple-gpu', size: 512, steps: 20, cfg: 7.5, seed: 0 };
+  return train ? { engine: 'diffusers', device_id: 'apple-gpu', size: 512, steps: 12, learning_rate: 0.0001, lora_rank: 4, seed: 0 } : { engine: 'diffusers', device_id: 'apple-gpu', ...(window.ailabHF ? { ...DEFAULT_IMAGE_SIZE, image_count: 1 } : { size: 512 }), steps: 20, cfg: 7.5, seed: 0 };
 }
 
 export function selectMediaRuntime(draft: Draft, pipeline?: string, previousPipeline?: string): Runtime {
@@ -24,8 +26,18 @@ export function selectMediaRuntime(draft: Draft, pipeline?: string, previousPipe
   return { ...runtime, ...defaults };
 }
 
+export function validImageCount(count: number) {
+  return Number.isInteger(count) && count >= 1 && count <= 100;
+}
+
+function seedHint(seed: number, count: number) {
+  const end = (seed + count - 1) % 4294967296;
+  if (end < seed) return '每张种子加 1，到 4294967295 后从 0 继续。';
+  return count === 2 ? `两张图分别使用种子 ${seed} 和 ${end}。` : `种子从 ${seed} 到 ${end}，每张加 1。`;
+}
+
 export function mainMedia(artifacts: Artifact[] = []): Artifact | undefined {
-  return artifacts.find(item => (item.name === 'image.png' && item.media_type === 'image/png') || (item.name === 'video.mp4' && item.media_type === 'video/mp4') || (item.name === 'speech.wav' && item.media_type === 'audio/wav'));
+  return artifacts.find(item => ((item.name === 'image.png' || item.image_index !== undefined) && item.media_type === 'image/png') || (item.name === 'video.mp4' && item.media_type === 'video/mp4') || (item.name === 'speech.wav' && item.media_type === 'audio/wav'));
 }
 
 export function MediaPreview({ artifact, name = '生成结果', autoLoad = false, downloadName }: { artifact: Artifact; name?: string; autoLoad?: boolean; downloadName?: string }) {
@@ -74,6 +86,8 @@ export function MediaFields({ draft, models, datasets, adapters, materials, onCh
   const audioInput = window.ailabHF && (asr || hibiki || pipeline === 'audiocpp-vad' || pipeline === 'firered-vad');
   const upscale = window.ailabHF && (pipeline === 'esrgan-x4' || pipeline === 'mosr-x4');
   const fromMaterial = audioInput || upscale;
+  const imageTrial = Boolean(window.ailabHF) && image && !train && !upscale;
+  const count = runtime.image_count ?? 1;
   const materialKind = audioInput ? 'audio' : 'image';
   const h3=window.ailabHF && (pipeline==='h3-image' || pipeline==='h3-video');
   const selectModel=(id:string)=>{
@@ -103,13 +117,20 @@ export function MediaFields({ draft, models, datasets, adapters, materials, onCh
         {devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
       </select></label>}
       {window.ailabHF && !train && runtime.device_id === 'cpu' && <CpuThreadsField devices={devices} value={runtime.cpu_threads} onChange={threads => update('cpu_threads', threads)} />}
-      {image && <label>图片尺寸<input value={upscale ? '原图宽高各 ×4' : '512 × 512'} readOnly /></label>}
+      {image && (window.ailabHF && !train && !upscale
+        ? <ImageSizeFields runtime={runtime} onChange={runtime => onChange({ ...draft, runtime })} />
+        : <label>图片尺寸<input value={upscale ? '原图宽高各 ×4' : '512 × 512'} readOnly /></label>)}
       {!audio && !upscale && <label>{train ? '训练步数' : '生成步数'}<input type="number" value={runtime.steps ?? ''} readOnly={!window.ailabHF || train} min={1} max={100} onChange={e=>update('steps',Number(e.target.value))} /></label>}
       {image && !train && !upscale && <label>描述引导强度<input type="number" value={runtime.cfg ?? ''} readOnly={!window.ailabHF} min={0} max={30} step={0.1} onChange={e=>update('cfg',Number(e.target.value))} /></label>}
       {train && <><label>学习率<input value={runtime.learning_rate ?? ''} readOnly /></label><label>LoRA 秩<input value={runtime.lora_rank ?? ''} readOnly /></label></>}
       {video && <><label>视频尺寸<input value={wan ? "160 × 96" : "1024 × 576"} readOnly /></label><label>帧数 / 帧率<input value={wan ? "5 帧 / 8 FPS" : h3 ? "22 帧 / 24 FPS" : "14 帧 / 7 FPS"} readOnly /></label></>}
       {audio && !audioInput && <><label>音色<input value={vocoder ? '输入音频码' : audioGen ? '模型生成' : llamaSpeech || audioTts ? '模型默认音色' : '小北 · 中文女声'} readOnly /></label><label>语速<input disabled={vocoder || audioGen} type="number" min={0.5} max={2} step={0.1} value={runtime.speed ?? ''} onChange={e => update('speed', Number(e.target.value))} /></label><label>采样格式<input value={llamaSpeech || audioGen ? '模型原生采样率 · WAV' : '24 kHz · 单声道 WAV'} readOnly /></label></>}
+      {imageTrial && <label className="image-count">生成次数<input type="number" min={1} max={100} step={1}
+        value={count || ''} aria-invalid={!validImageCount(count)} onChange={e => update('image_count', Number(e.target.value))} /></label>}
       {!fromMaterial && <label>随机种子<input type="number" min={0} max={4294967295} value={runtime.seed} onChange={e => update('seed', Number(e.target.value))} /></label>}
+      {imageTrial && (!validImageCount(count)
+        ? <small className="image-count-hint warning" role="alert">生成次数需为 1 到 100 之间的整数。</small>
+        : count > 1 && <small className="image-count-hint muted" role="status">{seedHint(runtime.seed, count)}</small>)}
     </div><small>{!audio && !window.ailabHF && '当前采用固定已验证配方；尺寸、步数、引导强度和训练参数尚未开放其它组合。'}执行位置：{window.ailabHF ? (deviceName || (runtime.device_id === 'cpu' ? '本机 CPU' : runtime.device_id)) : audio ? '本机 CPU' : '本机 Apple GPU'}。本次输入在本机处理，模型、输入版本与实际参数一并保存。</small></div></details>
   </>;
 }

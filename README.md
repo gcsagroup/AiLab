@@ -4,7 +4,21 @@
 
 GCSA AI Lab 是本地模型试用与作品管理桌面工作台。当前分支提供 Windows x64 技术预览，支持准备模型与素材、试用语言和多模态模型、生成图片与视频、生成或处理音频，并记录运行结果、性能数据和作品。
 
-> [下载 Windows x64 轻量程序包（2026-12-02）](https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261202-lite/GCSA-AiLab-Windows-20261202-Lite-x64.zip)
+**[下载 Windows x64 轻量预览版 · 2026-12-17](https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261217-lite/GCSA-AiLab-Windows-20261217-Lite-x64.zip)**　[发布说明](https://github.com/gcsagroup/AiLab/releases/tag/windows-ui-preview-20261217-lite)　[SHA-256 校验文件](https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261217-lite/GCSA-AiLab-Windows-20261217-Lite-x64.zip.sha256)
+
+## 12 月 17 日更新
+
+本次预览版汇总了自 12 月 2 日以来的 Windows 改动。
+
+| 功能 | 这次可以做什么 |
+| --- | --- |
+| Qwen4-35B-A3B | 在「准备官方模型」中选择 GGUF。程序会配齐所选精度的分片、n-gram 查找表及视觉投影，支持本机文字生成、单张 PNG 问答和思考模式切换。 |
+| 远程节点 | 在「设备与环境 → 远程节点」登记 AiLab 执行服务，验证连接、传输文件，切换项目默认执行位置。断线后可核对原任务、补收结果。远程推理与 LoRA 训练目前仅支持指定的 Qwen2.5-0.5B-Instruct。 |
+| 图片生成 | 默认 1024 × 1024，可选常用比例或自定义 64–4096 像素的长宽。一次可生成 1–100 张，按张递增种子，可逐张保存并复用配方。 |
+| 模型实验室 | 支持从完整 Safetensors 目录转换到 F16 GGUF，再对单文件浮点 GGUF 做量化。可从任务中添加源文件、登记和导出结果。 |
+| Windows 桌面 | 桌面窗口和模型服务迁移到 Tauri、Rust 和系统 WebView2。推理运行库按需安装，旧版预览工作台的草稿、模型和作品沿用当前用户的本地目录。 |
+
+**升级时**，先退出旧版，将新压缩包解压到独立目录。保留同目录下的 `AiLab-UI.exe`、`WebView2Loader.dll` 和 `resources`。如需备份，先复制 `%APPDATA%\GCSA-AiLab-UI-Preview`。
 
 ## 快速开始
 
@@ -14,13 +28,13 @@ GCSA AI Lab 是本地模型试用与作品管理桌面工作台。当前分支�
 4. 选择语言、图片、视频或音频试用，填写输入和参数，点击“检查配置”并开始运行。结果页显示输出、耗时和适用的性能指标。
 5. 在工作台的“新建工作流”中配置图片 → 视频 → 配音，视频描述和配音文字均可编辑。各步骤可检查结果并保存作品。
 
-源码构建方法见[从源码准备和构建](#从源码准备和构建)，操作细节见 [Windows 使用说明](scripts/windows/README-Windows.txt)。
+源码构建步骤见下方「从源码准备和构建」。详细操作见包内的 `使用说明.txt` 或 [Windows 使用说明](https://github.com/gcsagroup/AiLab/blob/windows-ui-preview/scripts/windows/tauri/README-Windows.txt)。
 
 ## 当前功能
 
 | 部分 | 实现情况 |
 | --- | --- |
-| 桌面 UI | Electron Windows 界面，包含工作台、模型库、数据集市场、模型实验室、作品与素材、任务草稿及运行历史。 |
+| 桌面 UI | Tauri + WebView2 Windows 界面，包含工作台、模型库、数据集市场、模型实验室、作品与素材、任务草稿及运行历史。 |
 | 模型准备 | 搜索 Hugging Face 仓库、选择文件、下载与续传、摘要校验、登记本地模型，并按已配置的配方准备所需组件。 |
 | 本机环境 | 实际枚举 GGML 设备，检查执行器启动、FFmpeg 视频编码和音频转换，测试模型目录读写并导出诊断。 |
 | 模型试用 | 语言与多模态理解、图片生成、视频生成、音频任务均接入运行入口、模型预检、队列、结果和作品保存。 |
@@ -33,14 +47,14 @@ GCSA AI Lab 是本地模型试用与作品管理桌面工作台。当前分支�
 
 | 类型 | 入口与主要模型 | 输入与输出 |
 | --- | --- | --- |
-| 语言和多模态 | llama.cpp b12648 的 GGUF 架构识别，包含 Qwen2.5、Qwen3、Qwen3.5、Gemma、Llama、DeepSeek 等；部分组合需要匹配的投影器。另有针对特定模型的布局转换和专用图执行器。 | 文字，以及相应模型支持的图片或音频素材，输出文字或相应任务结果。 |
+| 语言和多模态 | GGUF 架构识别，包含 Qwen2.5、Qwen3、Qwen3.5、Qwen4-35B-A3B、Gemma、Llama、DeepSeek 等；部分组合需要匹配的投影器。另有针对特定模型的布局转换和专用图执行器。 | 文字，以及相应模型支持的图片或音频素材，输出文字或相应任务结果。 |
 | 图片 | Tiny-SD、MiniMax-H3-Image，以及 Flux、Qwen Image、SD3、PixArt、Z-Image、Chroma 等配方。 | 根据模型配方使用提示词或参考图片，输出 PNG。 |
 | 视频 | AnimateDiff SD 1.5、MiniMax-H3 FL2VA，以及 Hunyuan Video、LingBot Video、LTX-2、LTX-2.5、Wan 2.2 配方。 | 根据配方使用提示词及可能需要的首帧，输出 MP4。 |
 | 音频 | Kokoro，以及 Qwen3-TTS、F5-TTS、CosyVoice3、Fish Audio、VibeVoice、ACE-Step、MiniMax Music 等配方和部分语音识别、检测任务。 | 根据模型使用文字或音频素材，输出 WAV、文字或检测结果。 |
 
 ### 完整架构和配方清单
 
-语言侧的架构注册表包含 178 个模型架构条目，另列投影器和无构造器条目。清单包含生成、编码、决策及其他专用架构，支持方式和所需组件由 [架构注册表](apps/windows-ui/hf/llama-architectures.json) 和 [运行分派逻辑](apps/windows-ui/hf/llama-model.cjs) 决定。
+语言侧的架构注册表包含 178 个模型架构条目，另列投影器和无构造器条目。清单包含生成、编码、决策及其他专用架构，支持方式和所需组件由 [架构注册表](https://github.com/gcsagroup/AiLab/blob/windows-ui-preview/apps/windows-ui/hf/llama-architectures.json) 和 [Windows 运行分派逻辑](https://github.com/gcsagroup/AiLab/blob/windows-ui-preview/apps/windows-tauri/native/src/tasks.rs) 决定。
 
 <details>
 <summary>展开语言模型架构标识</summary>
@@ -49,7 +63,7 @@ GCSA AI Lab 是本地模型试用与作品管理桌面工作台。当前分支�
 
 </details>
 
-图片、视频和音频配方分别有 41、6、194 条。不同量化版本或配套文件可能分别占一条。完整固定版本、文件名称、大小和组件见 [生成模型配方](apps/windows-ui/hf/generation-packages.json)。
+图片、视频和音频配方分别有 41、6、194 条。不同量化版本或配套文件可能分别占一条。完整固定版本、文件名称、大小和组件见 [生成模型配方](https://github.com/gcsagroup/AiLab/blob/windows-ui-preview/apps/windows-ui/hf/generation-packages.json)。
 
 <details>
 <summary>展开图片配方家族</summary>
@@ -80,6 +94,7 @@ AiLab 负责界面、模型和素材管理、任务编排、模型与组件检�
 
 | 组件 | 接入方式 |
 | --- | --- |
+| llama.cpp b13382 / Qwen4 | Qwen4-35B-A3B 单独使用新版 llama-server，支持其分词器和聊天模板。选择 GPU 时由引擎根据可用显存调整加载层数。 |
 | llama.cpp b12648 / GGML | AiLab 的 C++ 执行器及 llama-server 执行语言和多模态相关任务，提供 CPU、Vulkan、采样、KV 精度、停止序列、预填充分块与流式输出等设置。 |
 | stable-diffusion.cpp `532d2c1` / `0d71f96` | AiLab 图像执行器或对应 CLI 配方执行图片和视频生成，按模型使用 CPU 或 Vulkan、内存映射及 VAE 分块等设置。 |
 | audio.cpp | 音频运行库提供 0.9.5、0.9.6 和 F5 配方执行器，实际可用任务取决于模型家族与组件。 |
@@ -96,6 +111,12 @@ AiLab 负责界面、模型和素材管理、任务编排、模型与组件检�
 AiLab 使用 llama.cpp 的驻留服务保存前缀。当前推理槽的 KV 缓存随模型的设备配置分配，可使用显存或系统内存。引擎还可在系统内存中保留历史前缀，预算为 256 MiB。前缀缓存只在进程存活期间有效。Windows 使用 Job Object 管理试用推理进程树，正常退出、主进程崩溃或被任务管理器强制结束时，Windows 会回收相应进程占用的内存和显存。
 
 同一面板还提供「投机解码」和「约束解码」。投机解码支持 n-gram 及与模型兼容的草稿策略，实际可用项取决于权重和执行器。需要固定 JSON 字段及嵌套结构时，在「约束解码」中选择「结构化输出」，再填写带示例值的 JSON 输出模板。
+
+### Windows 量化与格式转换
+
+1. 在「模型实验室 → 量化与格式转换 → 新建格式转换」添加完整的 Safetensors 模型目录。目录应包含 `config.json`、分词器和全部权重，分片模型还需 `model.safetensors.index.json`。部分 Qwen2、Llama 等架构可转换，具体以配置检查为准。
+2. 执行格式转换，生成 F16 GGUF，并将结果保存到模型库。已有单文件 F16、BF16 或 F32 语言 GGUF 时，可以直接进入「新建量化实验」。
+3. 选择目标精度。部分低位精度需要与源模型匹配的重要性矩阵。程序会用生成的 GGUF 在 CPU 上解码一个词元，验证文件可加载。可在模型库试用或导出已登记的结果。
 
 ## 开发进度记录
 
@@ -126,27 +147,65 @@ AiLab 使用 llama.cpp 的驻留服务保存前缀。当前推理槽的 KV 缓�
 | 21 | 2026-11-27 | 首次加载语言模型、检查试用配置或登记需要转换权重的模型时，工作台会自动下载并安装对应运行库。“设备与环境”可提前准备指定引擎的 CUDA 库，查看进度、取消或重新下载。已安装组件可跨启动复用。 |
 | 22 | 2026-11-28 | 设备与环境页面增加任务对应运行库说明和本机目录选择，识别兼容的已有运行库。试用入口显示所需组件及下载文件明细，支持准备 CUDA 加速、取消和重试。 |
 | 23 | 2026-12-02 | Windows 语言试用新增任务内 token 级前缀复用及命中指标、投机解码和 JSON 约束解码。推理子进程随应用退出。作品库支持收藏、复用配方和导出指定版本。 |
+| 24 | 2026-12-17 | 发布 Tauri Windows 预览版，加入模型转换、批量图片生成、远程节点和 Qwen4-35B-A3B 本机 GGUF 试用。 |
 
 ## 近期验证与使用边界
 
+2026-12-17，本地 Windows Tauri 版在“准备官方模型”增加 [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)。选择 GGUF 后，程序会从 [Unsloth 固定版本](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad) 获取所选精度的完整分片和视觉投影。默认 UD-Q4_K_M 约 36.08 GB，UD-IQ2_XXS 约 24.30 GB。已有权重时可导入包含同一精度全部分片的目录，图片问答还需同目录的一份配套 mmproj。试用时支持切换思考模式，结构化输出关闭思考。
+
+此型号使用独立的 llama.cpp b13382 运行库。已核对在线清单，并以保留实际分词器、模板和分片结构的缩小测试模型验证文字、PNG 输入和结果保存。完整 35B 权重的输出质量与硬件需求尚未实测。适配范围为本机 GGUF 推理，远程执行和训练沿用原有型号限制。
+
 2026-11-25 在 Windows、Ryzen 7 4800H 和 GTX 1650 Ti 的本机上，检查到 GGML CPU 与 Vulkan 设备，12 项环境检查通过。Qwen2.5、Tiny-SD、AnimateDiff 和 Kokoro 的指定组合完成过试用，四类运行记录的性能数据显示及历史读取已验证。一次 CPU AnimateDiff 生成 14 帧的试用约 9 分 24 秒，其中 VAE 解码约 8 分 14 秒。测试值对应当时的硬件、模型和参数。
 
-窗口中对远程执行目标、市场数据源管理、整库备份恢复和存储清理标明了 Windows 尚未接入。Windows 训练执行器尚未接入。模型适配清单并不表示每种权重和量化都已完成端到端验证。
+远程节点使用本机模拟执行服务做了 46 项流程检查，未在真实远程 GPU 上复测。本地 Windows Tauri 版已在“设备与环境 → 远程节点”接入 AiLab 执行服务，支持验证连接和文件传输、选择远程 NVIDIA 节点运行指定版本的 Qwen2.5-0.5B-Instruct 文本生成和 LoRA 训练。默认仍在本机执行。Windows 尚未接入本机训练执行器、市场数据源管理、整库备份恢复和存储清理。模型适配清单并不表示每种权重和量化都已完成端到端验证。
 
 ## 从源码准备和构建
 
-仓库不包含预编译推理运行库或模型权重。Windows x64 轻量程序包可单独构建，首次构建 Electron 需要网络：
+在 Windows x64 上准备 Node.js 24、Git、Go 1.25 或更新版本、Rust Windows x64 工具链及匹配的链接器，并安装 Microsoft Edge WebView2 Runtime。在仓库根目录用 PowerShell 运行以下命令。
 
 ```powershell
 npm ci
-npm run build:windows-ui
+.\workers\hf-converter\build.ps1
+npm run build:windows-tauri -- --test
 ```
 
-程序包包含桌面界面和 Electron。选择试用任务时会自动准备对应引擎，选择 CUDA 执行设备时会准备对应的加速组件。若设备列表尚未出现 CUDA，可在任务旁点击“准备 NVIDIA CUDA 加速库”。程序从上游获取固定版本的引擎与 GPU 运行库，从 AiLab 获取配套执行器，逐个校验 SHA-256，默认安装到 `%APPDATA%\GCSA-AiLab-UI-Preview\runtime`。下载可取消或重试，已安装的组件可离线使用。NVIDIA 驱动由用户安装。
+构建脚本将 `apps/windows-tauri/native`、前端页面和模型清单放入同一目录，再执行 Rust 测试与发布构建。默认输出为 `release/AiLab-Windows-Tauri-x64`。每次构建需使用新的输出目录，可设置 `AILAB_WINDOWS_OUTPUT_DIR`。原有 `build:windows-ui` 命令仍用于 Electron 版本。
+
+程序包不含模型权重、NVIDIA 驱动或完整推理运行库。选择任务后会下载缺少的组件，逐项检查 SHA-256，默认安装到 `%APPDATA%\GCSA-AiLab-UI-Preview\runtime`。下载可取消或重试，已安装的组件可离线复用。
 
 “设备与环境”按语言、图片视频和音频列出对应运行库及可选 CUDA 组件。已有 AiLab 运行库可通过“选择本机已有运行库”指定目录，重新打开程序后生效。任务旁可查看下载文件、状态与进度。
 
 开发者如需重新制作 AiLab 配套执行器，可在安装 Python、WSL Ubuntu-24.04 与 MinGW 后运行 `python scripts/windows/prepare-gguf.py`，再运行 `python scripts/windows/package-adapters.py ../release/runtime-components` 生成供程序按需下载的执行器压缩包。
+
+<details>
+<summary>开发者参考 · 语言试用的投机解码插件</summary>
+
+当前 Tauri 版从程序包的 `resources/app/hf/speculative` 读取 JSON 策略。权重识别和草稿准备由 Rust 服务处理。新增策略时，请同步检查 `apps/windows-tauri/native/src/speculative.rs` 和 `scripts/windows/build-tauri.mjs` 中的打包列表。
+
+**旧版 Electron 插件接口**
+
+以下说明适用于 `apps/windows-ui/hf/speculative`。CommonJS 扩展接口仅供维护 Electron 版本时参考。
+
+每种草稿方式占用一个同名 JSON 文件。Windows 后端启动时读取本目录，工作台通过 `GET /models/speculative-strategies` 读取选项和说明。修改已安装应用中的插件后，重新启动 AiLab 即可生效。
+
+| JSON 字段 | 用途 |
+| --- | --- |
+| `id` | 唯一策略名，保存进任务草稿。已有策略应保持此值稳定。 |
+| `label`、`description`、`order` | 工作台名称、右侧说明和排列顺序。自动模式按此顺序选择可用的模型草稿。 |
+| `type`、`args` | 本机 llama-server 已实现的投机类型和可选附加参数。 |
+| `companion` | 接受配套 GGUF，并可与 n-gram 组合。 |
+| `embedded` | 可选的主模型能力字段，例如 MTP 的 `hasMtp`。 |
+
+需要识别新权重或适配布局时，可以提供同名 CommonJS 模块，其接口如下。
+
+- `inspect(meta)` 在读取 GGUF 目录时调用。可返回含 `tensor(name)`、`result()` 的检查器。前者观察张量名，后者返回基座能力字段，或用 `component: 'draft'` 和 `specType` 标记草稿。插件应按权重结构识别模型。
+- `prepareDraft(file, target, media, manifest, signal, cacheDirectory)` 可在加载草稿前返回引擎要打开的文件路径。处理自定义文件时，应将派生文件写入传入的缓存目录。DFlash 插件示范了如何为旧版视觉草稿补写 GGUF 元数据，保留原始权重并响应取消请求。
+
+工作台的「自定义」与「n-gram+ → 自定义」均将所选 GGUF 路径保存在当前任务中。组合模式 `ngram+custom` 同时启用 n-gram 和从该文件识别出的草稿方式。已识别的预测头使用对应插件，独立的自回归语言模型使用 `draft-simple`。分片草稿选择首分片。加载时由引擎检查兼容性，运行前会再次核对检查时的文件版本。
+
+主模型、草稿和可选投影器通过现有模型目录导入流程一起登记。运行时只向引擎传递本次所选的草稿。组合方式使用一个逗号分隔的 `--spec-type`，由同一主模型验证。对于新的底层解码算法，需要先在所用引擎中实现，再通过插件接入。
+
+</details>
 
 ## 原项目历史记录
 

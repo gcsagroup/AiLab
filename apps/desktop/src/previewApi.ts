@@ -1,5 +1,6 @@
 import type { Capability, Draft, Project, Task } from './types';
 import type { LibraryViews } from './ProjectContext';
+import { DEFAULT_IMAGE_SIZE } from './imageSize';
 import trainingContracts from '../../../tests/frontend/fixtures/training-contracts.json';
 
 // This adapter is included only in the explicit Windows UI preview build.
@@ -44,7 +45,7 @@ function draft(kind: Draft['kind'], operation: Draft['operation']): Draft {
     runtime.device_id = 'cpu';
     runtime.engine = 'ailab-gguf';
     if (kind === 'text' && !train) Object.assign(runtime, { kv_precision: 'f16' });
-    if (kind !== 'text') Object.assign(runtime,kind==='image' ? {size:512,steps:20,cfg:7.5} : kind==='video' ? {steps:25,frames:14,fps:7} : {voice:'zf_xiaobei',speed:1,sample_rate:24000});
+    if (kind !== 'text') Object.assign(runtime,kind==='image' ? {...(train ? {size:512} : {...DEFAULT_IMAGE_SIZE,image_count:1}),steps:20,cfg:7.5} : kind==='video' ? {steps:25,frames:14,fps:7} : {voice:'zf_xiaobei',speed:1,sample_rate:24000});
   }
   return { kind, operation, model_id: null, dataset_id: null, adapter_id: null, execution_target_id: null, input: { prompt: '' }, runtime };
 }
@@ -91,6 +92,11 @@ export async function previewApi<T>(method: string, path: string, body?: unknown
     const task: Task = { id: `task-${crypto.randomUUID()}`, project_id: value.project_id, name: value.name,
       kind: value.kind, operation: value.operation, draft_revision: 1,
       draft: draft(value.kind, value.operation), attempts: [], created_at: new Date().toISOString() };
+    if (window.ailabHF?.remoteNodes && value.kind === 'text' && value.execution_target_id) {
+      task.draft.execution_target_id = value.execution_target_id;
+      Object.assign(task.draft.runtime, {engine: 'transformers', device_id: 'cuda:0', precision: 'bfloat16'});
+      delete task.draft.runtime.kv_precision;
+    }
     state.tasks.unshift(task); save(); result = task;
   } else if (/^\/tasks\/[^/]+\/draft$/.test(route) && method === 'PATCH') {
     const task = state.tasks.find(item => item.id === route.split('/')[2]); if (!task) throw missing();

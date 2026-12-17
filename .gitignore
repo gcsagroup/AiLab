@@ -10,6 +10,8 @@ __pycache__/
 .ruff_cache/
 .artifacts/
 /apps/windows-ui/runtime/
+/apps/windows-ui/hf/bin/hf-to-gguf.exe
+/apps/windows-tauri/native/gen/
 /downloads/hf-declared-license-model-urls.jsonl.gz
 *.log
 .env

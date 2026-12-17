@@ -79,11 +79,11 @@ export function SpeculativeSettings({ mode = 'off', draftPath, unavailable = {},
           {filename ? '更换 GGUF 文件' : '选择 GGUF 文件'}
         </button>
         <input ref={picker} type="file" hidden accept=".gguf,.gguf_file" aria-label="选择预测头或草稿模型" disabled={disabled}
-          onChange={event => {
+          onChange={async event => {
             const file = event.target.files?.[0];
             event.target.value = '';
             if (!file) return;
-            const path = window.ailabHF?.filePath?.(file);
+            const path = await window.ailabHF?.filePath?.(file);
             if (!path) { setFileError('无法读取所选文件的位置，请重新选择本机文件。'); return; }
             setFileError(''); onChange(mode, path);
           }} />

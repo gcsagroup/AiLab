@@ -98,6 +98,10 @@ class OfficialModels {
     if (!filename || filename===language.filename) {
       const main=entry.files.find(f=>f.path===language.filename);
       if (!main || main.sha256!==language.sha256) throw fail('发布版本与已验证的 GGUF 文件不匹配。','MODEL_CATALOG_CHANGED');
+      for (const shard of language.shards || []) {
+        if (!entry.files.some(f => f.path === shard.path && f.sha256 === shard.sha256))
+          throw fail('配套分片与已验证的发行清单不符。','MODEL_CATALOG_CHANGED');
+      }
     }
     return {...entry,variants:entry.variants.filter(matches)};
   }
@@ -226,6 +230,7 @@ class OfficialModels {
     const url = new URL(request.path, 'https://ailab.invalid');
     const {method, body, idempotencyKey} = request;
     const project = url.searchParams.get('project_id');
+    if (method === 'POST' && ['/conversions','/format-conversions'].includes(url.pathname)) return handled(await this.trials.request(request));
     if (this.workflows.handles(url.pathname) && !url.pathname.endsWith('/record')) return handled(await this.workflows.request(request, url));
     if (/^\/(?:models|materials|devices|capabilities|environment|attempts|artifacts|works|exports)(?:\/|$)/.test(url.pathname) || /^\/tasks\/task-[\w-]+\/(?:attempts|preflight|record)$/.test(url.pathname))
       return handled(await this.trials.request(request));

@@ -1,4 +1,7 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri as inTauri } from '@tauri-apps/api/core';
+
+// The Windows GGUF workbench has its own local service and file pickers.
+const isTauri = () => inTauri() && !window.ailabHF;
 
 export type ApiFailure = { error: { code: string; message: string; details?: Record<string, unknown> } };
 export type NativeStatus = { state: string; connection_id?: string; message?: string; recovery_mode?: boolean };

@@ -1,11 +1,43 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ConversionStartDialog, ConversionTask } from '../../apps/desktop/src/Conversion';
+import { ConversionStartDialog, ConversionTask, WindowsConversionStart } from '../../apps/desktop/src/Conversion';
 import type { Task } from '../../apps/desktop/src/types';
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: vi.fn() }));
 const model = { id: 'model-a', name: '本机Qwen', format: 'safetensors', modality: 'text' as const };
+
+it('Windows 格式转换从 Safetensors 直接提交低位目标及其矩阵', async () => {
+  const created = vi.fn();
+  render(<WindowsConversionStart quantize={false} projectId="project-a" models={[model]}
+    onCreated={created} onClose={() => {}} />);
+  const select = screen.getByLabelText('目标 GGUF 精度') as HTMLSelectElement;
+  expect(select.value).toBe('F16');
+  expect(select.disabled).toBe(false);
+  fireEvent.change(select,{target:{value:'IQ3_XS'}});
+  const submit = screen.getByRole('button',{name:'创建转换任务'}) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('重要性矩阵（必选）'),{target:{value:'C:/data/imatrix.gguf'}});
+  fireEvent.click(submit);
+  await waitFor(() => expect(created).toHaveBeenCalled());
+  expect(calls[0]).toMatchObject({path:'/format-conversions',body:{model_id:model.id,target_format:'IQ3_XS',imatrix_path:'C:/data/imatrix.gguf'}});
+});
+
+it('Windows 量化只接受高精度 GGUF，提交选择的目标精度', async () => {
+  const created = vi.fn();
+  render(<WindowsConversionStart quantize projectId="project-a" models={[model,
+    {...model,id:'float-model',name:'原始 F16',format:'gguf',gguf_quantizable:true}]} onCreated={created} onClose={() => {}} />);
+  expect(screen.queryByRole('option',{name:model.name})).toBeNull();
+  const select = screen.getByLabelText('目标 GGUF 精度');
+  expect((select as HTMLSelectElement).value).toBe('Q4_K_M');
+  expect((screen.getByRole('option',{name:/MXFP4_MOE/}) as HTMLOptionElement).disabled).toBe(true);
+  fireEvent.change(select,{target:{value:'IQ2_M'}});
+  expect((screen.getByRole('button',{name:'创建量化任务'}) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('重要性矩阵（必选）'),{target:{value:'C:/data/imatrix.gguf'}});
+  fireEvent.click(screen.getByRole('button',{name:'创建量化任务'}));
+  await waitFor(() => expect(created).toHaveBeenCalled());
+  expect(calls[0]).toMatchObject({path:'/conversions',body:{model_id:'float-model',target_format:'IQ2_M',imatrix_path:'C:/data/imatrix.gguf'}});
+});
 const task: Task = { id: 'convert-a', project_id: 'project-a', name: 'MLX 4-bit 量化', kind: 'text', operation: 'quantize', draft_revision: 1, draft: { kind: 'text', operation: 'quantize', model_id: model.id, dataset_id: null, input: { prompt: '' }, runtime: { engine: 'mlx', device_id: 'apple-gpu', seed: 0 } } };
 let calls: { path: string; method: string; body: unknown; key?: string }[];
 beforeEach(() => {

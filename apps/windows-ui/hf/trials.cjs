@@ -22,6 +22,8 @@ const { waveSeconds } = require('./trial-timing.cjs');
 const { ResidentText } = require('./resident-text.cjs');
 const library = require('./work-library.cjs');
 const { WorkExports } = require('./work-exports.cjs');
+const conversions = require('./model-conversions.cjs');
+const safetensors = require('./safetensors-source.cjs');
 const id = (prefix) => prefix + '-' + randomUUID().replaceAll('-', '');
 const digest = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex');
 const page = (items) => ({ items, next_cursor: null });
@@ -64,6 +66,7 @@ async function fitsDevice(ref, device, config, plan) {
 }
 function localView(row) {
   const kind = row.modality || row.kind;
+  if (row.format === 'safetensors' && row.source_files) return {...row,execution_available:false};
   try {
     const extra = localExtras(row);
     if (row.path && Object.values(extra).every(fs.existsSync) && fs.existsSync(row.path)) {
@@ -73,6 +76,8 @@ function localView(row) {
         return { ...row, kind: ref.info.kind, modality: ref.info.kind, pipeline: ref.info.pipeline,
           supports_media: !!ref.info.multimodal, supports_thinking: !!ref.info.thinking,
           speculative_unavailable: ref.info.kind === 'text' ? availability(ref.info, ref.extra) : undefined,
+          gguf_quantizable: conversions.quantizable(ref.info,ref.extra),
+          gguf_has_experts: ref.info.hasExpertWeights,
           execution_available: Object.values(ref.extra).every(fs.existsSync) };
       }
     }
@@ -115,6 +120,7 @@ class Trials {
     this.downloads = downloads;
     this.environment = new LocalEnvironment(downloads.modelDir);
     this.rows = new Map();
+    this.registeringConversions = new Map();
     this.exports = new WorkExports(this);
     this.plans = new Map();
     this.queue = [];
@@ -131,6 +137,10 @@ class Trials {
         const row = JSON.parse(fs.readFileSync(path.join(dir, name)));
         if (row.id + '.json' !== name) continue;
         if (row.id.startsWith('attempt-') && active.has(row.state)) {
+          if (conversions.isConversion(row.snapshot?.operation)) {
+            fs.rmSync(path.join(dir,row.id,'conversion.partial.gguf'),{force:true});
+            fs.rmSync(path.join(dir,row.id,'conversion-input'),{recursive:true,force:true});
+          }
           row.state = 'failed';
           row.error = { message: '上次应用退出时运行中断。' };
           row.allowed_actions = [];
@@ -213,6 +223,8 @@ class Trials {
       const { info, extra } = this.downloadedWeights(job);
       return {
         ...m,
+        gguf_quantizable: conversions.quantizable(info,extra),
+        gguf_has_experts: info?.hasExpertWeights,
         modality: info?.kind || m.modality,
         pipeline: info?.pipeline,
         supports_media: !!info?.multimodal,
@@ -288,6 +300,18 @@ class Trials {
     projectKey(b.project_id);
     if (typeof b.path !== 'string' || !path.isAbsolute(b.path)) throw Error('请输入本机绝对路径。');
     let file = await fsp.realpath(b.path);
+    if (type === 'models' && (await fsp.stat(file)).isDirectory()) {
+      const entries = await fsp.readdir(file);
+      if (entries.includes('config.json') && entries.some(n => n.endsWith('.safetensors')) && !entries.some(n => /\.gguf$/i.test(n)) &&
+          !generation.localPackage(file) && !require('./qwen-reap.cjs').localFiles(file)) {
+        const src = await safetensors.sourcePlan(file);
+        const key = id('plan'), name = b.name || path.basename(file);
+        this.remember(key,{src,type,name,project:b.project_id,sha:src.digest});
+        return {id:key,plan_id:key,can_import:true,manifest_digest:src.digest,name,format:'Safetensors',file_count:src.files.length,
+          total_bytes:src.files.reduce((n,f) => n+f.size,0),blocking:[],warnings:[],trust_class:'restricted_weights',
+          loader:'ailab.safetensors_conversion',execution_boundary:boundary};
+      }
+    }
     let group,
       extra = {};
     if (type === 'models') {
@@ -425,6 +449,15 @@ class Trials {
       const key = id(type === 'models' ? 'local' : 'material'),
         dir = path.join(this.dir, key);
       await fsp.mkdir(dir);
+      if (p.src) {
+        try {
+          await safetensors.copyFiles(p.src,dir);
+          return this.save({id:key,project_id:p.project,name:p.name,modality:'text',kind:'text',format:'safetensors',
+            gguf_has_experts:p.src.hasExpertWeights,
+            status:'ready',execution_available:false,path:dir,source_files:p.src.files,version_id:p.sha,manifest_digest:p.sha,
+            total_bytes:p.src.files.reduce((n,f) => n+f.size,0)});
+        } catch(e) { await fsp.rm(dir,{recursive:true,force:true}); throw e; }
+      }
       const file = path.join(
         dir,
         type === 'models' ? 'model'+(/-00001-of-\d{5}(?=\.gguf(?:_file)?$)/i.exec(p.file)?.[0] || '')+modelExtension(p.file) : p.kind === 'audio' ? 'source.wav' : 'source.png',
@@ -560,6 +593,7 @@ class Trials {
     return pending;
   }
   async check(task, loading=false) {
+    if (!loading && conversions.isConversion(task.operation)) return conversions.preflight(this,task,id('preflight'));
     const key = id('preflight'),
       draft = task.draft,
       blocking = [];
@@ -863,6 +897,13 @@ class Trials {
       a.phase = 'loading';
       a.state_version++;
       this.save(a);
+      if (conversions.isConversion(a.snapshot.operation)) {
+        if (this.selected) { restore = this.selectionRequest; await this.unload(); }
+        finishPhase();
+        phase = 'render_ms';
+        await conversions.execute(this,a,signal);
+        return;
+      }
       const ref = bindCustomDraft(this.resolve(a.snapshot.model_id, a.project_id), a.snapshot.runtime);
       if (ref.model.manifest_digest!==a.effective_config.model_manifest_digest || ref.model.version_id!==a.effective_config.model_version_id)
         throw Error('模型版本已变化，请重新检查配置。');
@@ -1022,6 +1063,16 @@ class Trials {
       s = url.pathname,
       p = url.searchParams.get('project_id');
     const refresh = url.searchParams.get('refresh') === 'true';
+    if (method === 'POST' && ['/conversions','/format-conversions'].includes(s))
+      return conversions.task(s === '/conversions' ? 'quantize' : 'convert',b,idempotencyKey);
+    const converted = /^\/attempts\/(attempt-[a-f0-9]{32})\/converted-models$/.exec(s);
+    if (method === 'POST' && converted) {
+      const a = this.rows.get(converted[1]);
+      if (!a || (p && p !== a.project_id)) throw Error('当前项目缺少该转换记录。');
+      if (!this.registeringConversions.has(a.id)) this.registeringConversions.set(a.id,
+        conversions.register(this,a).finally(() => this.registeringConversions.delete(a.id)));
+      return this.registeringConversions.get(a.id);
+    }
     if (s === '/exports/prepare' && method === 'POST') return this.exports.prepare(b);
     if (s === '/exports' && method === 'POST') return this.exports.submit(b);
     if (s === '/exports' && method === 'GET') return page(await Promise.all(this.list('export',p).map(row => this.exports.read(row))));

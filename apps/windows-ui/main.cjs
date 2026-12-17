@@ -53,13 +53,15 @@ app.whenReady().then(async () => {
   const exportDirectories = new Map();
   ipcMain.handle('ailab:asset-path', async (event, kind) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== 'ailab://ui/' ||
-        !['material','work-export'].includes(kind)) throw Error('无效的文件选择请求。');
+        !['material','model-directory','work-export','imatrix'].includes(kind)) throw Error('无效的文件选择请求。');
     const result = await dialog.showOpenDialog(window, kind === 'material'
       ? { title:'选择输入素材', properties:['openFile'], filters:[{name:'图片或音频素材',extensions:['png','wav']}] }
+      : kind === 'imatrix' ? { title:'选择源模型的重要性矩阵', properties:['openFile'], filters:[{name:'重要性矩阵',extensions:['gguf','dat']}] }
+      : kind === 'model-directory' ? { title:'选择模型目录', properties:['openDirectory'] }
       : { title:'选择作品导出目录', properties:['openDirectory','createDirectory'] });
     if (result.canceled) return null;
     const path = result.filePaths[0];
-    if (kind === 'material') return {path};
+    if (kind !== 'work-export') return {path};
     const grant_id = require('node:crypto').randomUUID();
     exportDirectories.set(grant_id,path);
     if (exportDirectories.size > 128) exportDirectories.delete(exportDirectories.keys().next().value);
@@ -83,6 +85,14 @@ app.whenReady().then(async () => {
           return result.canceled ? null : result.filePath;
         });
         return { ok: true, data: { handled: true, data } };
+      }
+      const reveal = /^\/attempts\/(attempt-[a-f0-9]{32})\/reveal-gguf$/.exec(request.path);
+      if (request.method === 'POST' && reveal) {
+        const attempt = models.trials.rows.get(reveal[1]);
+        if (!attempt || attempt.state !== 'succeeded' || !attempt.converted_weight || !fs.existsSync(attempt.converted_weight.file))
+          throw Error('找不到该运行生成的 GGUF 文件。');
+        require('electron').shell.showItemInFolder(attempt.converted_weight.file);
+        return {ok:true,data:{handled:true,data:{}}};
       }
       return {ok: true, data: await models.request(request)};
     } catch (error) { return {ok: false, error: {code: error.code || 'MODEL_SERVICE', message: error.message || String(error)}}; }

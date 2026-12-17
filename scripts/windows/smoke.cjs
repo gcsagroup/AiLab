@@ -83,5 +83,15 @@
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'Windows UI 草稿保存测试');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await waitFor(() => JSON.parse(localStorage.getItem('gcsa-ailab-windows-ui-v1')).tasks.some(task => task.draft.input.prompt === 'Windows UI 草稿保存测试'), 'Draft persists locally');
+  button('模型实验室').click();
+  const precisions = ['Q1_0','IQ2_M','Q3_K_L','Q4_0','Q4_1','Q4_K_M','Q5_K_M','Q6_K','Q8_0','F16','BF16','F32'];
+  for (const label of ['新建格式转换','新建量化实验']) {
+    await waitFor(() => button(label), label + '入口');
+    button(label).click();
+    await waitFor(() => [...document.querySelectorAll('dialog[open] select')].some(select =>
+      !select.disabled && precisions.every(name => [...select.options].some(option => option.value === name))), label + '可选择 Windows GGUF 精度');
+    document.querySelector('dialog button[aria-label="关闭对话框"]').click();
+    await waitFor(() => !document.querySelector('dialog[open]'), label + '返回实验室');
+  }
   return { passed: true, checks, title: document.title, localPreview: true, exportedAt };
 })()

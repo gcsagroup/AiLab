@@ -22,9 +22,11 @@ function gibibytes(bytes?: number) {
   return bytes === undefined ? '未知容量' : (bytes / 1024 ** 3).toFixed(1) + ' GiB';
 }
 
-export function WindowsEnvironment({ report, busy, error, onRefresh, onClose, children }: {
+export function WindowsEnvironment({ report, busy, error, onRefresh, onClose, children, remoteNodes }: {
+  remoteNodes?: ReactNode;
   report: WindowsEnvironmentReport | null; busy: boolean; error: string; onRefresh: () => void; onClose: () => void; children: ReactNode;
 }) {
+  const [showNodes, setShowNodes] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(''), [saveError, setSaveError] = useState('');
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
@@ -73,6 +75,11 @@ export function WindowsEnvironment({ report, busy, error, onRefresh, onClose, ch
     return <><strong>{item.label}</strong><small>{item.detail}</small></>;
   }
   return <Dialog title="设备与环境" wide onClose={onClose}>
+    {remoteNodes && <div className="tabs" role="tablist" aria-label="设备位置">
+      <button type="button" role="tab" aria-selected={!showNodes} onClick={() => setShowNodes(false)}>本机环境</button>
+      <button type="button" role="tab" aria-selected={showNodes} onClick={() => setShowNodes(true)}>远程节点</button>
+    </div>}
+    {showNodes && remoteNodes ? remoteNodes : <>
     <section className="data-management" aria-label="运行库状态"><h3>本机运行库</h3>
       <p>在工作台选择试用任务时，会自动下载缺少的运行库。下载进度显示在任务旁。</p>
       <table className="runtime-guide"><thead><tr><th scope="col">要做的任务</th><th scope="col">CPU / Vulkan</th><th scope="col">NVIDIA CUDA 加速（可选）</th></tr></thead>
@@ -127,6 +134,7 @@ export function WindowsEnvironment({ report, busy, error, onRefresh, onClose, ch
       </details>
     </>}
     <div className="data-management">{children}</div>
-    <p className="muted">Windows 版暂未接入远程执行目标、市场数据源管理、整库备份恢复和存储清理。</p>
+    <p className="muted">Windows 版暂未接入{!remoteNodes && '远程执行目标、'}市场数据源管理、整库备份恢复和存储清理。</p>
+    </>}
   </Dialog>;
 }

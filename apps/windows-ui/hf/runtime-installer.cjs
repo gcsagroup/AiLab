@@ -23,6 +23,10 @@ const workers = (group, hash) => source(release+'ailab-workers-'+group+'-2026112
 const cudaLibraries = engine => ['cudart64_12.dll','cublas64_12.dll','cublasLt64_12.dll'].map(file => engine + '/cuda-runtime/' + file);
 // The Nov 26 portable workers and Nov 27 rebuilds differ only in PE timestamps and checksums.
 const definitions = {
+  'gguf-quantize': {label: 'GGUF 量化工具', needs: ['base'], minFree: 256,
+    fingerprint: ['text/llama-quantize.exe', 'eb95f78dacd47d38fe6ee54746c72a1c8d70f32409d2142dd6b86322ca860c19'],
+    required: ['text/llama-quantize.exe', 'text/llama-quantize-impl.dll'],
+    files: [source(llama+'llama-b12648-bin-win-vulkan-x64.zip','35670c463d67d33b26058d2ac867346007a44ef19eaf0c0bfd6de08faa535b47','text','quantize')]},
   base: { label: '基础运行库', needs: [], minFree: 512,
     fingerprint: ['text/ailab-gguf.exe','15d3705e8ffa79bad159056c29a8d6bd6b910956085a895d03525c5660465e70','c7e86c2f0656ca5da84f6f106b8db4d371be175289b526f59e00111a5dc1fd15'],
     required: ['text/ailab-gguf.exe','text/plm-worker.exe','text/llama.dll','text/llama-server.exe','text/llama-server-impl.dll','text/mtmd.dll','text/ggml.dll','text/ggml-base.dll','text/ggml-cpu-x64.dll','text/ggml-vulkan.dll','diffusion/ffmpeg.exe'], files: [
@@ -117,6 +121,7 @@ function tar(args, signal, collect=false) {
   });
 }
 function installedName(name, filter) {
+  if (filter === 'quantize') return ['llama-quantize.exe','llama-quantize-impl.dll'].includes(name) ? name : null;
   const base = path.posix.basename(name);
   if (filter === 'all') return name;
   if (filter === 'ffmpeg') {

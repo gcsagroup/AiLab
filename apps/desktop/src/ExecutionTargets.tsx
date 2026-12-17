@@ -41,6 +41,7 @@ function connectionLabel(target: ExecutionTarget) {
 }
 
 export function ExecutionTargets({ projectId, onChanged }: { projectId: string; onChanged: () => void }) {
+  const windows = Boolean(window.ailabHF?.remoteNodes);
   const [targets, setTargets] = useState<ExecutionTarget[]>([]); const [next, setNext] = useState<string | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [form, setForm] = useState<'new' | string | null>(null); const [name, setName] = useState('');
@@ -91,13 +92,14 @@ export function ExecutionTargets({ projectId, onChanged }: { projectId: string; 
 
   return <section className="data-management" aria-label="执行目标管理"><div className="section-title"><h3>执行目标</h3><Badge>HTTPS / 本机回环</Badge></div>
     <p className="muted">登记 HTTPS 或本机回环执行服务，检查身份、传输和重连。HTTPS 会验证服务器证书。验证连接不会发送项目文件或运行模型，NVIDIA 能力仍需任务检查。</p>
+    {windows && <p className="muted">请使用 AiLab 执行服务提供的编号和访问凭据。通过 SSH 隧道连接时，先建立端口转发，再填写 http://127.0.0.1:本地端口。文件传输可独立验证。</p>}
     {!projectId ? <p>创建或选择项目后再登记执行目标。</p> : <>
       <div className="form-stack">{targets.map(target => <article className="resource-card execution-target-card" key={target.id} aria-label={`执行目标：${target.name}`}>
         <div className="section-title"><h4>{target.name}</h4><Badge>{connectionLabel(target)}</Badge></div>
         <dl className="facts"><div><dt>连接地址</dt><dd>{target.origin}</dd></div><div><dt>传输方式</dt><dd>{target.transport === 'https' ? 'HTTPS（校验服务器证书）' : '本机回环 HTTP'}</dd></div><div><dt>执行器编号</dt><dd className="mono">{target.executor_id}</dd></div></dl>
         <p className="muted">{target.nvidia_ready ? 'NVIDIA 探测有返回，实际模型与参数仍需任务检查。' : 'NVIDIA 尚未通过实机验证。'}</p>
         <ErrorNotice message={target.last_error?.message || ''} />
-        <div className="dialog-actions"><Button disabled={busy || (!canPickFile() && target.credential_status === 'required')} onClick={() => { const current = epoch.current; void act(async () => { const result = await check(target); if (epoch.current === current) setNotice(result.protocol_ready ? `${verifiedProtocol(result)}已验证，未执行模型任务。` : '执行能力尚未通过检查。'); }); }}>验证连接</Button><Button disabled={busy} onClick={() => changeForm(target.id)}>重新输入凭据</Button>{canPickFile() && <Button disabled={busy} onClick={() => { const current = epoch.current; void act(async () => { await invoke('forget_remote_target', { targetId: target.id, expectedRevision: target.revision }); if (epoch.current === current) setNotice('已清除本目标保存的凭据。连接记录保留，重新连接需要输入凭据。'); }); }}>清除保存的凭据</Button>}</div>
+        <div className="dialog-actions"><Button disabled={busy || (!canPickFile() && target.credential_status === 'required')} onClick={() => { const current = epoch.current; void act(async () => { const result = await check(target); if (epoch.current === current) setNotice(result.protocol_ready ? `${verifiedProtocol(result)}已验证，未执行模型任务。` : '执行能力尚未通过检查。'); }); }}>验证连接</Button><Button disabled={busy} onClick={() => changeForm(target.id)}>重新输入凭据</Button>{(canPickFile() || windows) && <Button disabled={busy || (windows && target.credential_status === 'required')} onClick={() => { const current = epoch.current; void act(async () => { if (windows) await api('DELETE', `/execution-targets/${target.id}/credentials`, {expected_revision: target.revision}); else await invoke('forget_remote_target', { targetId: target.id, expectedRevision: target.revision }); if (epoch.current === current) setNotice('已清除本目标保存的凭据。连接记录保留，重新连接需要输入凭据。'); }); }}>清除保存的凭据</Button>}</div>
         <Button disabled={busy || !target.protocol_ready || target.credential_status === 'required'} onClick={() => { setForm(null); setSecret(''); setTransferTarget(target.id); }}>验证文件传输</Button>
       </article>)}</div>
       {targets.find(target => target.id === transferTarget) && <RemoteTransfers key={transferTarget} projectId={projectId} target={targets.find(target => target.id === transferTarget)!} onChanged={onChanged} />}
@@ -106,7 +108,7 @@ export function ExecutionTargets({ projectId, onChanged }: { projectId: string; 
       {form ? <form className="form-stack" aria-label={form === 'new' ? '登记执行目标' : '更新执行目标凭据'} onSubmit={submit}>
         {form === 'new' && <><label>目标名称<input required maxLength={80} disabled={busy} value={name} onChange={e => { setName(e.target.value); formChanged(); }} /></label><label>连接地址<input required autoComplete="off" spellCheck={false} disabled={busy} value={origin} onChange={e => { setOrigin(e.target.value); formChanged(); }} placeholder="https://执行服务地址:端口" /></label><small className="muted">HTTPS 需要有效的受信证书，也可使用 http://127.0.0.1:端口 进行本机回环验证。地址登记后固定。</small><label>执行器编号<input required autoComplete="off" spellCheck={false} disabled={busy} value={executor} onChange={e => { setExecutor(e.target.value); formChanged(); }} placeholder="粘贴该执行服务显示的编号" /></label></>}
         <label>访问凭据<input type="password" required minLength={32} maxLength={512} autoComplete="new-password" spellCheck={false} disabled={busy} value={secret} onChange={e => { setSecret(e.target.value); formChanged(); }} /></label>
-        <small className="muted">{canPickFile() ? '凭据保存在系统钥匙串，仅用于此目标连接，不进入项目配方或导出。' : '开发浏览器仅临时连接；服务重启后需重新输入凭据。凭据不写入项目记录。'}</small>
+        <small className="muted">{windows ? '凭据由 Windows 当前用户加密保管。可以随时清除，不会写入草稿或导出文件。' : canPickFile() ? '凭据保存在系统钥匙串，仅用于此目标连接，不进入项目配方或导出。' : '开发浏览器仅临时连接；服务重启后需重新输入凭据。凭据不写入项目记录。'}</small>
         <div className="dialog-actions"><Button primary type="submit" busy={busy} disabled={!valid}>保存并验证连接</Button><Button disabled={busy} onClick={() => changeForm(null)}>取消输入</Button></div>
       </form> : <Button disabled={busy} onClick={() => changeForm('new')}>登记执行目标</Button>}
       <Button disabled={busy} onClick={() => void act(async () => {})}>刷新执行目标</Button>
