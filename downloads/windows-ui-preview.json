@@ -3,11 +3,12 @@
   "version": "3.0.0",
   "platform": "win32-x64",
   "branch": "windows-ui-preview",
-  "source_commit": "287b775fbc020b0a4ac80c4f2be70dabb81c9d54",
+  "source_commit": "713884eb39abf66a640a19f8f0902942b570fedb",
   "build_location": "local-windows",
-  "filename": "GCSA-AiLab-Windows-20261202-Lite-x64.zip",
-  "size_bytes": 163566084,
-  "sha256": "150fef51ee928d683d8cf2d261b5f6413d6992073137b0291330faed98039805",
-  "download_url": "https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261202-lite/GCSA-AiLab-Windows-20261202-Lite-x64.zip",
-  "release_url": "https://github.com/gcsagroup/AiLab/releases/tag/windows-ui-preview-20261202-lite"
+  "filename": "GCSA-AiLab-Windows-20261217-Lite-x64.zip",
+  "size_bytes": 15905439,
+  "sha256": "010d10114c43e0e9631ca43722768527ae49f1e7ab05594b89adf43f95beaf00",
+  "download_url": "https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261217-lite/GCSA-AiLab-Windows-20261217-Lite-x64.zip",
+  "release_url": "https://github.com/gcsagroup/AiLab/releases/tag/windows-ui-preview-20261217-lite",
+  "checksum_url": "https://github.com/gcsagroup/AiLab/releases/download/windows-ui-preview-20261217-lite/GCSA-AiLab-Windows-20261217-Lite-x64.zip.sha256"
 }
